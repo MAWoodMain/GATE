@@ -73,6 +73,34 @@ try:
                            saved_devices={'/dev/usbtmc9': {'name': 'Remembered scope'}})
             window.render_devices(fixture)
             assert window.titles['/dev/usbtmc9'].get_text() == 'Remembered scope'
+            window.search.set_text('SCOPE')
+            window.filter_devices()
+            assert [key for key, row in window.device_rows.items() if row.get_visible()] == ['/dev/usbtmc9']
+            window.filter.set_selected(1)
+            assert window.empty.get_visible()
+            window.search.set_text('')
+            window.filter.set_selected(0)
+            assert all(row.get_visible() for row in window.device_rows.values())
+            window.service_link.set_active(True)
+            assert window.pages.get_visible_child_name() == 'service'
+            window.find_device()
+            assert window.pages.get_visible_child_name() == 'devices'
+            window.render_devices(dict(fixture, interval_s=1, cycle_duration_ms=1200, overrun=True,
+                experiment_run=dict(state='running', experiment='buck_converter', completed_points=1,
+                                    total_points=3, name='Test run')))
+            assert window.budget.get_fraction() == 1 and window.budget.has_css_class('gate-warning')
+            assert window.run_link.get_visible()
+            window.run_link.emit('clicked')
+            view = window.experiment_views['buck_converter']
+            assert view.tabs.get_current_page() == view.tabs.page_num(view.run_page)
+            assert not view.steps.get_visible()
+            view.tabs.set_current_page(0)
+            view.steps.get_last_child().emit('clicked')
+            assert view.tabs.get_current_page() == view.tabs.page_num(view.instrument_page)
+            window.navigation.select_row(window.devices_navigation)
+            window.render_devices(fixture)
+            assert not window.run_link.get_visible()
+            assert not window.budget.has_css_class('gate-warning')
             assert all('Disconnected' in label.get_text() for label in window.labels.values())
             assert all(window.sections[kind].get_first_child() for kind in ('TMC', 'USB', 'Serial', 'Network'))
             usb_fields = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

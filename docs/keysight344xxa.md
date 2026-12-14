@@ -8,8 +8,8 @@ emulation exposes only the capabilities of the reported model.
 
 ## Connection
 
-Use **Devices & Settings → TMC → Scan** for Linux `/dev/usbtmcN` devices,
-or **Network → Add…** for a raw SCPI TCP endpoint (normally port 5025).
+Use **Instruments → Scan USB** for Linux `/dev/usbtmcN` devices,
+or **Add instrument → Network · TCP** for a raw SCPI TCP endpoint (normally port 5025).
 VXI-11, HiSLIP, GPIB and Keysight RS-232 are not implemented. A 34401A needs a
 compatible raw TCP gateway; its native GPIB/RS-232 ports cannot connect directly.
 Serial connection handling in GATE is specific to the Fluke 45.

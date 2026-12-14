@@ -58,7 +58,7 @@ Acquisition continues during settling, without blocking sleeps on the acquisitio
 
 ## Create a definition
 
-Choose **New Experiment…** in the sidebar:
+Choose **New experiment** in the sidebar:
 
 1. **Overview**: name, purpose, DUT and comma-separated terminal names, or load the buck converter example.
 2. **Equipment**: add named roles, their terminals, and functional requirements.

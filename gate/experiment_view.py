@@ -2,6 +2,7 @@
 import shutil
 import copy
 from gate.test_builder import TestBuilder
+from gate.desktop import column, display_name, inset, step_buttons
 from pathlib import Path
 import gi
 gi.require_version('Gtk', '4.0')
@@ -13,7 +14,7 @@ from gate.secondary_capture import required_roles
 
 class ExperimentView(Gtk.Box):
     def __init__(self, owner, definition):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=28)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True)
         self.owner, self.definition = owner, definition
         self.state = {}
         self.device_signature = None
@@ -27,12 +28,19 @@ class ExperimentView(Gtk.Box):
         self.sequence_id = None
         self.run_error = ''
         self.prefer_demo_observations = False
-        self.tabs = Gtk.Notebook()
+        self.tabs = Gtk.Notebook(vexpand=True, scrollable=True)
         self.tab_pages = {}
-        for name in ('Summary', 'Instruments', 'Parameters', 'Run', 'Results'):
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28, margin_top=20)
+        self.bodies = {}
+        names = ('Summary', 'Instruments', 'Parameters', 'Run', 'Results')
+        for name in names:
+            page = column(spacing=8)
+            scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+            body = inset(column(spacing=18), 18, 3)
+            scroll.set_child(body)
+            page.append(scroll)
             self.tabs.append_page(page, Gtk.Label(label=name))
             self.tab_pages[name] = page
+            self.bodies[name] = body
         self.summary_page = self.tab_pages['Summary']
         self.instrument_page = self.tab_pages['Instruments']
         self.parameter_page = self.tab_pages['Parameters']
@@ -40,9 +48,12 @@ class ExperimentView(Gtk.Box):
         self.run_page.set_spacing(16)
         self.result_page = self.tab_pages['Results']
         self.append(self.tabs)
+        self.steps = step_buttons(self.tabs, ('Summary', 'Instruments', 'Parameters', 'Review tests', 'Results'))
+        self.append(self.steps)
+        self.tabs.connect('switch-page', lambda _, page, index: self.steps.set_visible(index < 3))
         self.shown_results = None
         self.build_summary()
-        _, roles = owner.section('Choose Equipment', 'Assign a connected instrument to each functional role.', self.instrument_page)
+        _, roles = owner.section('Choose Equipment', 'Assign a connected instrument to each functional role.', self.bodies['Instruments'])
         for role, requirement in definition['roles'].items():
             picker = Gtk.ComboBoxText(hexpand=True)
             picker.update_property([Gtk.AccessibleProperty.LABEL], [requirement['name']])
@@ -55,14 +66,17 @@ class ExperimentView(Gtk.Box):
             self.pickers[role], self.role_status[role] = picker, status
         self.demo = owner.button('Add Simulated Converter Bench', self.add_demo)
         self.demo.set_halign(Gtk.Align.START)
-        self.instrument_page.append(self.demo)
+        tools = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=6, row_spacing=6,
+                            min_children_per_line=1, max_children_per_line=3)
+        self.bodies['Instruments'].append(tools)
+        tools.append(self.demo)
         self.add_secondary_button = owner.button('Add Secondary Measurements…', self.add_secondary_measurements)
         self.add_secondary_button.set_halign(Gtk.Align.START)
-        self.instrument_page.append(self.add_secondary_button)
+        tools.append(self.add_secondary_button)
         self.capture_settings_button = owner.button('Waveform Channels & Screenshots…', self.configure_waveforms)
         self.capture_settings_button.set_halign(Gtk.Align.START)
-        self.instrument_page.append(self.capture_settings_button)
-        _, settings = owner.section('Test & Parameters', 'Choose a test and configure its operating parameters.', self.parameter_page)
+        tools.append(self.capture_settings_button)
+        heading, settings = owner.section('Test parameters', 'Choose a test to edit its values.', self.bodies['Parameters'])
         self.test_picker = Gtk.ComboBoxText(hexpand=True)
         for identity in definition['tests']:
             spec = test_spec(definition, identity)
@@ -71,21 +85,23 @@ class ExperimentView(Gtk.Box):
         settings.append(owner.setting_row('Test', self.test_picker))
         self.edit_spec_button = owner.button('Edit Test…', self.edit_specification)
         self.edit_spec_button.set_halign(Gtk.Align.START)
-        self.parameter_page.append(self.edit_spec_button)
+        heading.append(self.edit_spec_button)
         self.parameter_rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, show_separators=True)
         self.parameter_rows.add_css_class('settings-list')
-        self.parameter_page.append(self.parameter_rows)
+        self.bodies['Parameters'].append(self.parameter_rows)
         self.metrics = owner.label('', 'dim-label')
-        _, metric_rows = owner.section('Measurements & Output', 'Recorded metrics and the default presentation for the selected test.', self.summary_page)
+        _, metric_rows = owner.section('Measurements & Output', 'Recorded metrics and the default presentation for the selected test.', self.bodies['Summary'])
         metric_rows.append(self.metrics)
-        self.run_selection = owner.label('', 'device-title')
-        self.run_page.append(self.run_selection)
-        _, test_rows = owner.section('Tests to Run', 'Checked tests run from top to bottom, using their settings from Parameters. A failure or Stop ends the sequence.', self.run_page)
+        self.run_selection = owner.label('', 'gate-caption')
+        self.run_selection.add_css_class('gate-surface')
+        self.run_selection.add_css_class('assignment')
+
+        _, test_rows = owner.section('Tests to Run', 'Checked tests run from top to bottom, using their settings from Parameters. A failure or Stop ends the sequence.', self.bodies['Run'])
         self.test_checks, self.test_states = {}, {}
         for index, identity in enumerate(definition['tests']):
             check = Gtk.CheckButton(label=identity.replace('_', ' ').capitalize(), active=index == 0)
             check.connect('toggled', self.selection_changed)
-            state = owner.label('Selected' if index == 0 else 'Not selected', 'dim-label')
+            state = Gtk.Label(label='Selected' if index == 0 else 'Not selected', css_classes=['gate-caption'])
             details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, hexpand=True)
             details.append(check)
             details.append(owner.label(test_spec(definition, identity)['label'], 'dim-label'))
@@ -94,11 +110,13 @@ class ExperimentView(Gtk.Box):
             row.append(state)
             test_rows.append(row)
             self.test_checks[identity], self.test_states[identity] = check, state
-        self.run_description = owner.label('', 'dim-label')
-        self.run_page.append(self.run_description)
-        self.wiring = Gtk.CheckButton(label='I have checked the DUT wiring and the configured voltage, current and power limits.')
+        self.bodies['Run'].append(self.run_selection)
+        controls = column(spacing=10, css_classes=['gate-surface', 'run-panel'], margin_bottom=16)
+        self.run_page.append(controls)
+        self.wiring = Gtk.CheckButton()
+        self.wiring.set_child(owner.label('I have checked the DUT wiring and the configured voltage, current and power limits.'))
         self.wiring.connect('toggled', lambda *_: self.update_ready())
-        self.run_page.append(self.wiring)
+        controls.append(self.wiring)
         actions = Gtk.Box(spacing=8)
         self.start = owner.button('Run', self.start_run)
         self.start.add_css_class('suggested-action')
@@ -106,27 +124,35 @@ class ExperimentView(Gtk.Box):
         self.cancel.add_css_class('destructive-action')
         actions.append(self.start)
         actions.append(self.cancel)
-        self.run_page.append(actions)
+        self.resolve_button = owner.button('Choose equipment', lambda: self.tabs.set_current_page(1))
+        self.resolve_button.set_visible(False)
+        self.cancel.set_visible(False)
+        actions.append(self.resolve_button)
         self.status = owner.label('Waiting for service…', 'dim-label')
-        self.run_page.append(self.status)
-        self.progress = Gtk.ProgressBar(show_text=True)
-        self.run_page.append(self.progress)
-        _, results = owner.section('Results', 'Each run retains its equipment, parameters, raw readings, calculated metrics and charts.', self.result_page)
+        controls.append(self.status)
+        self.progress = Gtk.ProgressBar(show_text=True, visible=False)
+        controls.append(self.progress)
+        controls.append(actions)
+        _, results = owner.section('Run history', 'Choose a run to inspect its data and reports.', self.bodies['Results'])
         self.history_picker = Gtk.ComboBoxText(hexpand=True)
         self.history_picker.connect('changed', lambda *_: self.show_result())
         results.append(self.history_picker)
-        self.results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.result_page.append(self.results)
+        self.results = column(spacing=12)
+        self.no_results = owner.label('No runs yet. Select tests on the Run tab to start collecting results.', 'dim-label')
+        self.bodies['Results'].append(self.no_results)
+        self.bodies['Results'].append(self.results)
         self.test_picker.connect('changed', self.choose_test)
         self.choose_test()
         self.offline()
 
     def build_summary(self):
         definition = self.definition
-        _, dut_rows = self.owner.section('Device Under Test', 'The equipment is arranged around this device.', self.summary_page)
+        summary = self.bodies['Summary']
+        summary.append(self.owner.label(definition['description'], 'dim-label'))
+        _, dut_rows = self.owner.section('Device under test', '', summary)
         dut_rows.append(self.owner.setting_row(definition['dut']['name'],
             self.owner.label('Terminals: ' + ', '.join(terminal.replace('_', ' ') for terminal in definition['dut']['terminals']), 'dim-label')))
-        _, roles = self.owner.section('Equipment', 'Required functions, independent of instrument make or model.', self.summary_page)
+        _, roles = self.owner.section('Equipment', '', summary)
         capability_names = {
             'measure.temperature': 'Temperature readings',
             'capture.waveform': 'Calibrated waveform captures',
@@ -137,16 +163,23 @@ class ExperimentView(Gtk.Box):
         }
         for requirement in definition['roles'].values():
             roles.append(self.owner.setting_row(requirement['name']+(' · Optional' if requirement.get('optional', False) else ''), self.owner.label(
-                '\n'.join(capability_names.get(item, item.replace('.', ' · ').replace('_', ' '))
+                '  ·  '.join(capability_names.get(item, item.replace('.', ' · ').replace('_', ' '))
                           for item in requirement['capabilities']), 'dim-label')))
-        _, wiring = self.owner.section('Wiring', 'Connections between equipment and the device under test.', self.summary_page)
+        _, wiring = self.owner.section('Wiring', '', summary)
         names = {'dut': definition['dut']['name'], **{key: role['name'] for key, role in definition['roles'].items()}}
         def endpoint(value):
             component, terminal = value.split('.', 1)
             return names[component] + ' · ' + terminal.replace('_', ' ')
         for source, destination in definition['connections']:
-            wiring.append(self.owner.setting_row(endpoint(source), self.owner.label('→ ' + endpoint(destination), 'dim-label')))
-        _, tests = self.owner.section('Tests', 'Tests that share this equipment arrangement.', self.summary_page)
+            pair = Gtk.Box(spacing=14)
+            for index, value in enumerate((source, destination)):
+                if index:
+                    pair.append(Gtk.Image.new_from_icon_name('go-next-symbolic'))
+                label = self.owner.label(endpoint(value))
+                label.set_hexpand(True)
+                pair.append(label)
+            wiring.append(pair)
+        _, tests = self.owner.section('Tests', '', summary)
         for identity in definition['tests']:
             tests.append(self.owner.setting_row(identity.replace('_', ' ').capitalize(), self.owner.label(test_spec(definition, identity)['description'], 'dim-label')))
 
@@ -201,7 +234,8 @@ class ExperimentView(Gtk.Box):
                 default = max(default, self.state.get('interval_s', 1.))
             spin.set_value(self.parameter_drafts.get(self.selected_test, {}).get(key, default))
             spin.update_property([Gtk.AccessibleProperty.LABEL], [label])
-            self.parameter_rows.append(self.owner.setting_row(label, self.owner.label('', 'dim-label'), spin))
+            bounds = f'{low:g} – {high:g}'
+            self.parameter_rows.append(self.owner.setting_row(label, self.owner.label(bounds, 'gate-caption'), spin))
             self.parameters[key] = spin
         self.wiring.set_active(False)
         self.device_signature = None
@@ -229,7 +263,7 @@ class ExperimentView(Gtk.Box):
     def edit_specification(self):
         identity = self.test_picker.get_active_id()
         dialog = Gtk.Dialog(title='Test Builder', transient_for=self.owner, modal=True,
-                            default_width=960, default_height=760, use_header_bar=True)
+                            default_width=960, default_height=760, use_header_bar=True, css_classes=['gate-dialog'])
         dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
         save = dialog.add_button('Save', Gtk.ResponseType.ACCEPT)
         save.add_css_class('suggested-action')
@@ -306,7 +340,10 @@ class ExperimentView(Gtk.Box):
                 if optional:
                     picker.append('', 'Not assigned (optional)')
                 for device in candidates:
-                    picker.append(device['id'], device['name'])
+                    label = device['name'] if device.get('custom_name') else display_name(device['name'])
+                    if label != device['name']:
+                        label += ' · ' + (device.get('serial') or device.get('resource') or device['id'])
+                    picker.append(device['id'], label)
                 if chosen and chosen not in {item['id'] for item in candidates}:
                     picker.append(chosen, 'Unavailable · ' + chosen)
                 if chosen:
@@ -315,7 +352,8 @@ class ExperimentView(Gtk.Box):
                     picker.set_active_id(candidates[0]['id'])
                 elif optional:
                     picker.set_active_id('')
-                self.role_status[role].set_text('Choose equipment' if candidates else 'No connected equipment provides the required functions and controls')
+                picker.set_tooltip_text('No compatible equipment connected' if not candidates else None)
+                self.role_status[role].set_text('Choose equipment' if candidates else 'No compatible equipment connected')
         self.update_metrics()
         current = state.get('experiment_run')
         sequence = state.get('experiment_sequence')
@@ -335,6 +373,9 @@ class ExperimentView(Gtk.Box):
                 timestamp = datetime.fromtimestamp(item['started_utc_ns']/1e9).strftime('%d %b %H:%M:%S')
                 self.history_picker.append(item['id'], f"{timestamp} · {item['test'].replace('_', ' ')} · {item['state']}" + (' · SIMULATED' if item['simulated'] else ''))
             self.history_picker.set_active_id(self.run_id or previous or (runs[0]['id'] if runs else ''))
+        self.no_results.set_visible(not runs)
+        self.history_picker.set_sensitive(bool(runs))
+        self.results.set_visible(bool(runs))
         self.show_result()
         sequence_done = sequence and sequence['id'] == self.sequence_id and sequence['state'] == 'completed'
         single_done = current and not current.get('sequence_id') and current['id'] == self.run_id and current['state'] != 'running'
@@ -342,7 +383,7 @@ class ExperimentView(Gtk.Box):
         if completion and self.shown_results != completion:
             self.shown_results = completion
             self.tabs.set_current_page(self.tabs.page_num(self.result_page))
-            scroll = self.get_ancestor(Gtk.ScrolledWindow)
+            scroll = self.result_page.get_first_child()
             if scroll:
                 GLib.idle_add(lambda: (scroll.get_vadjustment().set_value(0), False)[1])
         self.update_ready()
@@ -374,6 +415,7 @@ class ExperimentView(Gtk.Box):
             if Path(path).is_file():
                 picture = Gtk.Picture.new_for_filename(path)
                 picture.set_can_shrink(True)
+                picture.add_css_class('diagram')
                 picture.set_size_request(-1, 400)
                 self.results.append(picture)
         for note in result.get('notes', []):
@@ -382,7 +424,8 @@ class ExperimentView(Gtk.Box):
         rows = result.get(table['data'], [])
         if rows:
             columns = table.get('columns', list(dict.fromkeys(key for row in rows for key in row)))
-            grid = Gtk.Grid(column_spacing=18, row_spacing=8, margin_top=8, margin_bottom=8)
+            grid = Gtk.Grid(column_spacing=20, row_spacing=10, margin_top=14, margin_bottom=14,
+                            margin_start=16, margin_end=16)
             for col, key in enumerate(columns):
                 label, unit = result.get('metrics', {}).get(key, METRICS.get(key, (key.replace('_', ' ').capitalize(), '')))
                 grid.attach(self.owner.label(label + (f' ({unit})' if unit else ''), 'device-title'), col, 0, 1, 1)
@@ -392,6 +435,7 @@ class ExperimentView(Gtk.Box):
                     text = 'Unavailable' if value is None else f'{value:.6g}' if isinstance(value, float) else str(value).replace('_', ' ')
                     grid.attach(self.owner.label(text), col, index, 1, 1)
             scroll = Gtk.ScrolledWindow(min_content_height=160, max_content_height=300, propagate_natural_height=True)
+            scroll.add_css_class('gate-surface')
             scroll.set_child(grid)
             self.results.append(scroll)
             if len(rows) > 20:
@@ -720,11 +764,13 @@ class ExperimentView(Gtk.Box):
         self.state = {}
         self.start.set_sensitive(False)
         self.cancel.set_sensitive(False)
+        self.progress.set_visible(False)
+        self.resolve_button.set_visible(False)
         self.demo.set_sensitive(False)
         self.add_secondary_button.set_sensitive(False)
         self.capture_settings_button.set_sensitive(False)
         self.edit_spec_button.set_sensitive(False)
-        self.status.set_text('Start the background service in Devices & Settings to run experiments.')
+        self.status.set_text('Start the background service in Service & API to run experiments.')
 
     def update_ready(self):
         if not hasattr(self, 'start'):
@@ -739,9 +785,12 @@ class ExperimentView(Gtk.Box):
         output_tests = self.needs_outputs()
         selection = [f"{len(tests)} {'test' if len(tests) == 1 else 'tests'} selected"]
         for role, identity in selected.items():
-            selection.append(self.definition['roles'][role]['name'] + ': ' + available.get(identity, {}).get('name', 'Not selected or unavailable'))
-        self.run_selection.set_text('\n'.join(selection))
-        self.run_description.set_text('Configure each test separately in Parameters before starting the sequence.')
+            requirement = self.definition['roles'][role]
+            if identity or not requirement.get('optional'):
+                name = available.get(identity, {}).get('name', 'Unassigned')
+                selection.append(requirement['name'] + ' · ' + display_name(name))
+        self.run_selection.set_text('    /    '.join(selection))
+
         self.wiring.set_visible(output_tests)
         self.start.set_label('Run Selected Tests & Enable Outputs' if output_tests else 'Run Selected Tests')
         previous_tests = {item['test']: item for item in sequence['tests']} if sequence and sequence['experiment'] == self.definition['id'] else {}
@@ -751,6 +800,10 @@ class ExperimentView(Gtk.Box):
                                                else 'Selected' if check.get_active() else 'Not selected')
         for role, identity in selected.items():
             device = available.get(identity, {})
+            if not device:
+                picker = self.pickers[role]
+                self.role_status[role].set_text('Instrument unavailable' if identity else
+                    picker.get_tooltip_text() or ('Optional' if self.definition['roles'][role].get('optional') else 'Choose equipment'))
             limits = device.get('experiment_limits', {})
             if limits:
                 voltage, current = limits.get('voltage', []), limits.get('current', [])
@@ -771,11 +824,14 @@ class ExperimentView(Gtk.Box):
         mandatory = [identity for role, identity in selected.items() if not self.definition['roles'][role].get('optional', False)]
         distinct = len(set(mandatory)) == len(mandatory)
         ready = bool(tests) and compatible and distinct and (not output_tests or self.wiring.get_active())
-        procedure_error = ''
+        missing = [self.definition['roles'][role]['name'] for role, identity in selected.items()
+                   if role in needed and identity not in available]
+        self.resolve_button.set_visible(bool(tests) and not running and (not compatible or not distinct))
+        self.cancel.set_visible(running)
+        self.progress.set_visible(running)
         if output_tests:
             for role in self.controlled_roles():
                 ready = ready and available.get(selected[role], {}).get('experiment_control_supported', False)
-        ready = ready and not procedure_error
         supported = self.state.get('experiment_execution_version') == 1 and self.state.get('experiment_sequence_version') == 1 and self.state.get('experiment_spec_version') == 1 and self.state.get('secondary_measurements_version') == 1
         self.start.set_sensitive(self.owner.online and supported and ready and not running and not self.saving)
         self.cancel.set_sensitive(self.owner.online and running and active is not None and active['experiment'] == self.definition['id'])
@@ -799,13 +855,21 @@ class ExperimentView(Gtk.Box):
             self.progress.set_fraction(fraction)
             self.progress.set_text('Running')
         elif not supported and self.owner.online:
-            self.status.set_text('Restart the background service in Devices & Settings to load experiment execution support.')
+            self.status.set_text('Restart the background service in Service & API to load experiment execution support.')
         elif self.owner.online and not self.saving:
-            result = self.selected_result()
-            self.status.set_text(procedure_error or ('Select at least one test.' if not tests else 'Ready to run.' if ready else 'Choose compatible, distinct equipment for each role and confirm the wiring.' if output_tests else 'Choose compatible, distinct equipment for each role.') +
-                                 (' Last run: '+result['state'] + (': '+result['error'] if result['error'] else '') if result else ''))
-            self.progress.set_fraction(1. if result and result['state'] == 'completed' else 0.)
-            self.progress.set_text(result['state'].capitalize() if result else 'Not started')
+            if not tests:
+                reason = 'Select at least one test.'
+            elif missing:
+                reason = 'Assign equipment for ' + ', '.join(missing) + '.'
+            elif not distinct:
+                reason = 'Use a different instrument for each required role.'
+            elif not compatible:
+                reason = 'Choose instruments that support the selected tests.'
+            elif output_tests and not self.wiring.get_active():
+                reason = 'Confirm the wiring and limits before enabling outputs.'
+            else:
+                reason = 'Ready to run.' if ready else 'Choose equipment with output controls.'
+            self.status.set_text(reason)
             if sequence and sequence['experiment'] == self.definition['id'] and sequence['state'] in ('failed', 'cancelled'):
                 self.status.set_text('Sequence ' + sequence['state'] + ': ' + sequence['error'])
                 self.progress.set_fraction(sequence['completed_tests']/len(sequence['tests']))

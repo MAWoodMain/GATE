@@ -6,7 +6,7 @@ must be verified separately. No Python serial or Modbus dependency is required.
 
 ## Connect
 
-In **Devices & Settings → USB → Add…**, enter:
+In **Add instrument → USB meter or supply**, enter:
 
 ```text
 riden:///dev/serial/by-id/YOUR-ADAPTER?baud=115200&address=1

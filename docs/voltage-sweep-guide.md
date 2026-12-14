@@ -2,13 +2,13 @@
 
 This walkthrough uses GATE's **simulated converter bench**. You will command **8, 9, 10, 11 and 12 V**, hold the simulated output load at **0.1 A**, wait **1 second** at each setpoint, and average **3 readings** of four measurements at every point. You will also calculate input power and plot output voltage against commanded input voltage.
 
-The screenshots show the GUI on `codex/gui-test-builder`. Launch that version with `python3 -m gate gui` from the checkout. Start the background service in **Devices & Settings** if it is offline. The settling time below assumes the service polling interval is **1 second or less**.
+The screenshots show the GUI on `codex/gui-test-builder`. Launch that version with `python3 -m gate gui` from the checkout. Start the background service in **Service & API** if it is offline. The settling time below assumes the service polling interval is **1 second or less**.
 
 **Shortcut:** the complete [test JSON](examples/voltage-sweep.json) can be loaded through **Edit Test… → Advanced JSON → Load JSON into builder**, once the experiment has the `supply` and `load` equipment roles. The steps below build the same definition using the forms.
 
 ## 1. Create an experiment using the converter arrangement
 
-Click **New Experiment…** in the sidebar, then **Use Buck Converter Example** on **Overview**. Change the experiment name to **Voltage sweep walkthrough**. The example supplies the DUT, the `supply` and `load` roles, and four wiring connections. Leave those equipment and wiring definitions in place. The optional observation roles can stay unassigned.
+Click **New experiment** in the sidebar, then **Use Buck Converter Example** on **Overview**. Change the experiment name to **Voltage sweep walkthrough**. The example supplies the DUT, the `supply` and `load` roles, and four wiring connections. Leave those equipment and wiring definitions in place. The optional observation roles can stay unassigned.
 
 These are simulated connections for this walkthrough. Using real equipment requires drivers with verified output-control support and operating limits appropriate to the actual DUT.
 

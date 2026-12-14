@@ -22,9 +22,9 @@ interpret whole-instrument commands as selecting output 1 on these models.
 
 ## Connect
 
-For LAN, choose **Devices & Settings → Network → Add…**, supply the instrument's
+For LAN, choose **Add instrument → Network · TCP**, supply the instrument's
 actual host/IP and **9221** as the TCP port. This is raw TCP, not VXI-11 control.
-For USB or RS-232, choose **Serial → Add…**, the **TTi PL-P** protocol and its
+For USB or RS-232, choose **Add instrument → Serial port**, the **TTi PL-P** protocol and its
 actual device path. USB uses a virtual COM port, not USBTMC; Scan does not probe
 serial devices. The account needs serial-port access (normally `dialout`).
 Prefer a stable `/dev/serial/by-id/` path when available.

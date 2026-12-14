@@ -4,7 +4,7 @@ GATE supports the direct USB interface used by the Hantek 365 family. The attach
 
 ## Connect
 
-In **Devices & Settings → USB**, click **Scan**. The meter appears as `Hantek,365 series,,USB`; give it a friendly name such as **Hantek 365B** in its settings. Its USB descriptors do not identify the A–F variant, so GATE does not infer a model from them.
+In **Instruments**, click **Scan USB**. The meter appears as **Hantek 365 series**; give it a friendly name such as **Hantek 365B** in its settings. Its USB descriptors do not identify the A–F variant, so GATE does not infer a model from them.
 
 Celsius (°C) is the default throughout GATE: temperature readings, built-in experiment definitions, plots, reports and CSV recordings. A passively discovered Hantek reporting Fahrenheit is converted to °C without changing its hardware mode. **Instrument Settings → Temperature (Fahrenheit)** remains an explicit opt-in; choosing Temperature (Celsius) restores the default. Hardware mode confirmation uses the original packet units before any conversion. The supplied thermocouple must use **red: V/Ω/C; black: mA** for temperature, as specified in the [Hantek manual, Temperature Measurement](https://www.hantek.com/product/ht365/ht365_manual.pdf). COM is used for other measurements; it is not the thermocouple return on this model. An out-of-range temperature is stored as NULL with `out_of_range` quality, not as a valid experiment value.
 

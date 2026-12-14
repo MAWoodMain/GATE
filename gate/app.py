@@ -11,20 +11,7 @@ from gate.connections import communication_type, validate_resource
 from gate.service import BUS, PATH
 from gate.resources import documentation
 from gate.experiments import BUCK_CONVERTER
-
-# Keep the desktop's light/dark theme and Ubuntu accent colours.
-CSS = b'''
-.settings-title { font-size: 26px; font-weight: bold; }
-.section-title { font-size: 16px; font-weight: bold; }
-.settings-list { border-radius: 12px; border: 1px solid alpha(@theme_fg_color, 0.12); }
-.settings-list > row { padding: 16px; }
-.settings-list > row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }
-.settings-list > row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
-.device-title { font-weight: bold; }
-.navigation-sidebar { padding: 8px; background: transparent; }
-.navigation-sidebar > row { border-radius: 8px; padding: 12px; }
-.sidebar-heading { padding: 18px 20px 6px; font-weight: bold; }
-'''
+from gate.desktop import CSS, column, display_name, icon_text, illustration, inset, short_label
 
 
 class Window(Gtk.ApplicationWindow):
@@ -47,73 +34,75 @@ class Window(Gtk.ApplicationWindow):
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(self.get_display(), provider, 600)
-        self.page_title = Gtk.Label(label='Devices & Settings')
-        self.page_title.add_css_class('device-title')
+        self.add_css_class('gate-window')
+        self.page_title = short_label('Devices & Settings', css_classes=['device-title'], max_width_chars=48)
         header = Gtk.HeaderBar()
         header.set_title_widget(self.page_title)
         self.set_titlebar(header)
+        self.run_link = self.button('View run', self.open_run)
+        self.run_link.add_css_class('suggested-action')
+        self.run_link.set_visible(False)
+        header.pack_end(self.run_link)
         layout = Gtk.Box()
         self.set_child(layout)
-        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=250)
-        sidebar.add_css_class('sidebar')
-        sidebar.append(self.label('GATE', 'sidebar-heading'))
-        self.new_experiment_button = self.button('New Experiment…', self.new_experiment)
-        self.new_experiment_button.set_margin_start(12)
-        self.new_experiment_button.set_margin_end(12)
-        sidebar.append(self.new_experiment_button)
+        sidebar = column(width_request=224, css_classes=['gate-rail'])
+        layout.append(sidebar)
+        header.pack_start(self.icon_button('sidebar-show-symbolic', 'Toggle sidebar',
+                                          lambda: sidebar.set_visible(not sidebar.get_visible())))
+        brand = Gtk.Box(spacing=12)
+        brand.append(Gtk.Image(paintable=illustration('brand'), pixel_size=34))
+        brand.append(self.label('GATE', 'gate-brand'))
+        sidebar.append(inset(brand, 24, 22))
+        self.new_experiment_button = self.button('New experiment', self.new_experiment)
+        self.new_experiment_button.set_child(icon_text('list-add-symbolic', 'New experiment'))
+        sidebar.append(inset(self.new_experiment_button, 0, 14))
+        sidebar.append(self.label('Workspace', 'sidebar-heading'))
         navigation_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
         sidebar.append(navigation_scroll)
         self.navigation = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-        self.navigation.add_css_class('navigation-sidebar')
         self.navigation.connect('row-selected', self.select_page)
         self.navigation.set_header_func(self.navigation_header)
         navigation_scroll.set_child(self.navigation)
-        layout.append(sidebar)
-        layout.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        self.service_link = Gtk.ToggleButton()
+        self.service_link.set_child(icon_text('preferences-system-symbolic', 'Service & API'))
+        self.service_link.connect('toggled', self.show_service)
+        sidebar.append(inset(self.service_link, 12, 14))
+        sidebar.append(Gtk.Separator())
+        health = column(spacing=5)
+        self.health = self.label('Connecting…', 'device-title')
+        self.health_detail = self.label('', 'rail-detail')
+        health.append(self.health)
+        health.append(self.health_detail)
+        sidebar.append(inset(health, 18, 22))
+        main = column(hexpand=True)
+        layout.append(main)
+        self.notice = Gtk.Box(spacing=12, css_classes=['gate-notice'], visible=False)
+        self.message = self.label('')
+        self.message.set_hexpand(True)
+        self.notice.append(self.message)
+        self.notice.append(self.icon_button('window-close-symbolic', 'Dismiss', lambda: self.notify('')))
+        main.append(self.notice)
         self.pages = Gtk.Stack(hexpand=True, vexpand=True)
-        layout.append(self.pages)
+        main.append(self.pages)
         self.experiment_definitions = {}
         self.experiment_pages = {}
         self.experiment_rows = {}
         self.experiment_views = {}
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.pages.add_named(scroll, 'devices')
-        self.devices_navigation = self.navigation_row('devices', 'Devices & Settings', 'preferences-system-symbolic')
+        outer = self.add_page('devices')
+        self.devices_navigation = self.navigation_row('devices', 'Instruments', 'computer-symbolic')
+        self.devices_navigation.page_title = 'Devices & Settings'
         self.navigation.select_row(self.devices_navigation)
         self.render_experiments({'buck_converter': BUCK_CONVERTER})
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28,
-                        margin_top=28, margin_bottom=28, margin_start=32, margin_end=32)
-        outer.set_halign(Gtk.Align.CENTER)
-        outer.set_hexpand(True)
-        scroll.set_child(outer)
-        outer.append(self.label('Devices & Settings', 'settings-title'))
-        intro = self.label('Manage your equipment and background service. Follow measurements in the top bar.', 'dim-label')
-        outer.append(intro)
-        self.message = self.label('', 'dim-label')
-        self.message.set_visible(False)
-        outer.append(self.message)
-        self.sections = {}
-        self.section_controls = []
-        for kind, subtitle in (
-                ('TMC', 'USB instruments using the Test & Measurement Class'),
-                ('USB', 'Hantek 365 USB meters'),
-                ('Serial', 'Serial instruments and USB serial adapters'),
-                ('Network', 'Instruments with a raw SCPI TCP connection')):
-            section, rows = self.section(kind, subtitle, outer)
-            controls = Gtk.Box(spacing=6)
-            if kind in ('TMC', 'USB'):
-                scan = self.button('Scan', lambda: self.command('scan'))
-                controls.append(scan)
-                self.section_controls.append(scan)
-            add = self.button('Add…', lambda kind=kind: self.edit_connection(kind))
-            controls.append(add)
-            self.section_controls.append(add)
-            section.append(controls)
-            self.sections[kind] = rows
-        self.saved_section, self.sections['Saved'] = self.section('Saved Instruments', 'Instrument profiles without a saved connection', outer)
-        self.saved_section.get_parent().set_visible(False)
-        self.demo_section, self.sections['Demo'] = self.section('Demo instruments', 'Simulated equipment for development', outer)
-        self.demo_section.get_parent().set_visible(False)
+        self.build_bench(outer)
+        for name, shortcut, callback in [('find', '<Control>f', self.find_device),
+                                         ('new', '<Control>n', self.new_experiment),
+                                         ('settings', '<Control>comma', lambda: self.service_link.set_active(True))]:
+            action = Gio.SimpleAction.new(name, None)
+            action.connect('activate', lambda *_, fn=callback: fn())
+            self.add_action(action)
+            application.set_accels_for_action('win.' + name, [shortcut])
+        outer = self.add_page('service')
+        outer.append(self.label('Service & API', 'settings-title'))
         _, service = self.section('Background Service', 'Acquisition and agent access continue when this window is closed.', outer)
         self.service_status = self.label('Checking…', 'dim-label')
         actions = Gtk.Box(spacing=6)
@@ -136,13 +125,11 @@ class Window(Gtk.ApplicationWindow):
         service.append(self.setting_row('Acquisition interval', self.label('Seconds between host polling cycles', 'dim-label'), row))
         _, agent = self.section('Agent Access', 'Agents control instruments and coordinate logging through the local API.', outer)
         self.api = self.label('Waiting for service…', 'dim-label')
+        self.api.set_selectable(True)
         agent.append(self.setting_row('Control API', self.api))
         guide = documentation('AGENT_INSTRUMENT_GUIDE.md')
         agent.append(self.setting_row('Instrument guide', self.label('Connection, measurement and logging commands', 'dim-label'),
                      self.button('Open', lambda: Gio.AppInfo.launch_default_for_uri(Path(guide).as_uri(), None))))
-        self.demo_button = self.button('Add demo instruments', lambda: self.command('demo'))
-        self.demo_button.set_halign(Gtk.Align.START)
-        outer.append(self.demo_button)
         self.connect('close-request', self.on_close)
         # Show remembered devices even if the service was stopped before opening settings.
         profile = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config'))) / 'gate/devices.json'
@@ -154,8 +141,166 @@ class Window(Gtk.ApplicationWindow):
                                      instrument_profiles=saved.get('instrument_profiles', {})))
         except (OSError, ValueError, TypeError):
             pass
+        if not self.view_state:
+            self.render_devices(dict(instruments=[]))
+        self.update_sensitivity()
         self.timer = GLib.timeout_add(1000, self.refresh)
         self.refresh()
+
+    def open_run(self):
+        identity = (self.view_state.get('experiment_run') or {}).get('experiment')
+        if identity in self.experiment_rows:
+            self.navigation.select_row(self.experiment_rows[identity])
+            view = self.experiment_views[identity]
+            view.tabs.set_current_page(view.tabs.page_num(view.run_page))
+
+    def find_device(self):
+        self.navigation.select_row(self.devices_navigation)
+        self.search.grab_focus()
+        self.search.select_region(0, -1)
+
+    def add_page(self, name):
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        outer = inset(column(spacing=22))
+        scroll.set_child(outer)
+        self.pages.add_named(scroll, name)
+        return outer
+
+    def show_service(self, button):
+        if button.get_active():
+            self.navigation.unselect_all()
+            self.pages.set_visible_child_name('service')
+            self.page_title.set_text('Service & API')
+            self.set_title('GATE · Service & API')
+        elif not self.navigation.get_selected_row():
+            self.navigation.select_row(self.devices_navigation)
+
+    def build_bench(self, outer):
+        toolbar = Gtk.Box(spacing=10)
+        title = self.label('Instruments', 'settings-title')
+        title.set_hexpand(True)
+        toolbar.append(title)
+        scan = self.button('Scan USB', lambda: self.command('scan'))
+        scan.set_child(icon_text('view-refresh-symbolic', 'Scan USB'))
+        scan.set_tooltip_text('Find USBTMC instruments and Hantek meters')
+        toolbar.append(scan)
+        add = Gtk.MenuButton(valign=Gtk.Align.CENTER, css_classes=['gate-add'])
+        add.set_child(icon_text('list-add-symbolic', 'Add instrument'))
+        add.get_first_child().add_css_class('suggested-action')
+        popup = Gtk.Popover()
+        choices = column(spacing=4)
+        popup.set_child(choices)
+        add.set_popover(popup)
+        toolbar.append(add)
+        outer.append(toolbar)
+        self.section_controls = [scan, add]
+        for kind, title in [('TMC', 'USBTMC'), ('USB', 'USB meter or supply'),
+                            ('Serial', 'Serial port'), ('Network', 'Network · TCP')]:
+            def choose(kind=kind):
+                popup.popdown()
+                self.edit_connection(kind)
+            option = self.button(title, choose)
+            option.add_css_class('flat')
+            choices.append(option)
+        choices.append(Gtk.Separator())
+        self.demo_button = self.button('Add demo instruments', lambda: (popup.popdown(), self.command('demo')))
+        self.demo_button.add_css_class('flat')
+        choices.append(self.demo_button)
+
+        stats = Gtk.Box(css_classes=['gate-surface'])
+        self.numbers = {}
+        for label in ('Connected', 'Poll interval', 'Last cycle'):
+            if self.numbers:
+                stats.append(inset(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), 16, 0))
+            cell = column(spacing=5, hexpand=True, css_classes=['gate-metric'])
+            cell.append(self.label(label, 'gate-caption'))
+            value = self.label('—', 'gate-number')
+            self.numbers[label] = value
+            cell.append(value)
+            stats.append(cell)
+        self.budget = Gtk.ProgressBar(width_request=96, valign=Gtk.Align.CENTER)
+        self.budget.set_tooltip_text('Time spent acquiring the last cycle as a fraction of the polling interval')
+        stats.append(inset(self.budget, 0, 18))
+        outer.append(stats)
+
+        filters = Gtk.Box(spacing=10)
+        self.search = Gtk.SearchEntry(hexpand=True, placeholder_text='Search instruments, models or addresses')
+        self.search.connect('search-changed', self.filter_devices)
+        self.search.set_tooltip_text('Find instrument (Ctrl+F)')
+        self.new_experiment_button.set_tooltip_text('New experiment (Ctrl+N)')
+        self.service_link.set_tooltip_text('Service & API (Ctrl+,)')
+        filters.append(self.search)
+        self.filter = Gtk.DropDown.new_from_strings(['All instruments', 'Connected', 'Disconnected', 'Saved profiles', 'Simulated'])
+        self.filter.update_property([Gtk.AccessibleProperty.LABEL], ['Filter instruments'])
+        self.filter.connect('notify::selected', self.filter_devices)
+        filters.append(self.filter)
+        inventory = column(spacing=12)
+        inventory.append(filters)
+        outer.append(inventory)
+        sheet = column(css_classes=['gate-surface', 'gate-inventory'])
+        inventory.append(sheet)
+        self.sections = {}
+        for kind in ('TMC', 'USB', 'Serial', 'Network', 'Demo', 'Saved'):
+            rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            sheet.append(rows)
+            self.sections[kind] = rows
+        self.empty = self.label('', 'dim-label')
+        self.empty.set_halign(Gtk.Align.CENTER)
+        sheet.append(inset(self.empty, 36, 20))
+        self.search_keys = {}
+        self.device_rows = {}
+        self.offline_link = self.button('Open service settings', lambda: self.service_link.set_active(True))
+        self.offline_link.set_halign(Gtk.Align.START)
+        self.offline_link.set_visible(False)
+        inventory.append(self.offline_link)
+
+    def filter_devices(self, *_):
+        term = self.search.get_text().strip().casefold()
+        mode = self.filter.get_selected()
+        last = None
+        for key, row in self.device_rows.items():
+            kind = self.row_kinds[key]
+            match = (True, key in self.connected, key not in self.connected and kind != 'Saved',
+                     kind == 'Saved', kind == 'Demo')[mode]
+            row.set_visible(match and term in self.search_keys.get(key, ''))
+            row.remove_css_class('last')
+            if row.get_visible():
+                last = row
+        if last:
+            last.add_css_class('last')
+        self.empty.set_visible(last is None)
+        self.empty.set_text('No matching instruments. Try a different search or filter.' if term or mode else
+                            'Scan USB or add an instrument to set up your bench.' if self.online else
+                            'Start the background service to connect instruments.')
+
+    def update_health(self, state):
+        interval = state.get('interval_s')
+        duration = state.get('cycle_duration_ms') if self.online else None
+        overrun = self.online and state.get('overrun', False)
+        run = state.get('experiment_run') or {}
+        running = self.online and run.get('state') == 'running'
+        self.run_link.set_visible(running and run.get('experiment') in self.experiment_rows)
+        if running:
+            self.run_link.set_label(f"View run  ·  {run['completed_points']}/{run['total_points']}")
+            self.run_link.set_tooltip_text(run['name'])
+        self.health.set_text('●  ' + ('Service offline' if not self.online else
+                             'Recording' if state.get('recording') else 'Service online'))
+        self.health_detail.set_text('Open Service & API' if not self.online else
+                                    'Polling overrun' if overrun else f'{len(self.connected)} connected')
+        if self.online:
+            self.health.add_css_class('online')
+        else:
+            self.health.remove_css_class('online')
+        self.offline_link.set_visible(not self.online)
+        self.numbers['Connected'].set_text(str(len(self.connected)))
+        self.numbers['Poll interval'].set_text(f'{interval:g} s' if interval else '—')
+        self.numbers['Last cycle'].set_text(f'{duration:.0f} ms' if duration is not None else '—')
+        self.budget.set_fraction(min(1., duration/1000/interval) if duration and interval else 0)
+        for widget in (self.budget, self.numbers['Last cycle']):
+            if overrun:
+                widget.add_css_class('gate-warning')
+            else:
+                widget.remove_css_class('gate-warning')
 
     def new_experiment(self):
         from gate.experiment_editor import ExperimentEditor
@@ -174,7 +319,9 @@ class Window(Gtk.ApplicationWindow):
         content = Gtk.Box(spacing=12)
         content.append(Gtk.Image.new_from_icon_name(icon))
         label = self.label(title)
+        label.set_max_width_chars(18)
         label.set_hexpand(True)
+        row.set_tooltip_text(title)
         content.append(label)
         row.set_child(content)
         self.navigation.append(row)
@@ -183,26 +330,26 @@ class Window(Gtk.ApplicationWindow):
     def select_page(self, navigation, row):
         if row is None:
             return
+        self.service_link.set_active(False)
         self.pages.set_visible_child_name(row.page)
         self.page_title.set_text(row.page_title)
         self.set_title('GATE · ' + row.page_title)
 
     def experiment_page(self, definition):
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28,
-                          margin_top=28, margin_bottom=28, margin_start=32, margin_end=32,
-                          halign=Gtk.Align.CENTER, hexpand=True)
-        scroll.set_child(content)
-        content.append(self.label(definition['name'], 'settings-title'))
-        content.append(self.label(definition['description'], 'dim-label'))
+        content = column(spacing=8, margin_top=20, margin_start=28, margin_end=28)
+        heading = short_label(definition['name'], css_classes=['settings-title'])
+        heading.set_tooltip_text(definition['name'])
+        content.append(heading)
         from gate.experiment_view import ExperimentView
         view = ExperimentView(self, definition)
         content.append(view)
         self.experiment_views[definition['id']] = view
-        return scroll
+        return content
 
     def render_experiments(self, definitions):
         # Preserve navigation selection and scroll positions on routine polling.
+        if definitions == self.experiment_definitions:
+            return
         selected_row = self.navigation.get_selected_row()
         selected_page = selected_row.page if selected_row else 'devices'
         for identity in list(self.experiment_pages):
@@ -245,7 +392,8 @@ class Window(Gtk.ApplicationWindow):
         heading = Gtk.Box(spacing=12)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         text.append(self.label(title, 'section-title'))
-        text.append(self.label(subtitle, 'dim-label'))
+        if subtitle:
+            text.append(self.label(subtitle, 'dim-label'))
         heading.append(text)
         box.append(heading)
         rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, show_separators=True)
@@ -267,7 +415,7 @@ class Window(Gtk.ApplicationWindow):
 
     def notify(self, text):
         self.message.set_text(text)
-        self.message.set_visible(bool(text))
+        self.notice.set_visible(bool(text))
 
     def interval_changed(self, *args):
         if not self.syncing:
@@ -304,8 +452,11 @@ class Window(Gtk.ApplicationWindow):
         for action, button in self.service_buttons.items():
             button.set_sensitive(not self.service_busy and (action == 'restart' or
                                  (not self.online if action == 'start' else self.online or self.service_state in ('active', 'activating'))))
-        for button in self.section_controls + [self.apply_interval, self.interval, self.demo_button]:
+        for button in self.section_controls + [self.demo_button]:
             button.set_sensitive(self.online and not self.service_busy)
+        for button in [self.apply_interval, self.interval]:
+            button.set_sensitive(self.online and not self.service_busy and not self.view_state.get('recording'))
+            button.set_tooltip_text('Stop recording before changing the interval' if self.view_state.get('recording') else None)
         for actions in self.device_actions.values():
             actions.set_sensitive(self.online and not self.service_busy)
 
@@ -359,7 +510,8 @@ class Window(Gtk.ApplicationWindow):
         return button
 
     def make_dialog(self, title):
-        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True, default_width=560)
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True, default_width=560,
+                            css_classes=['gate-dialog'], use_header_bar=True)
         content = dialog.get_content_area()
         content.set_spacing(12)
         for setter in (content.set_margin_top, content.set_margin_bottom, content.set_margin_start, content.set_margin_end):
@@ -648,20 +800,39 @@ class Window(Gtk.ApplicationWindow):
         resources |= orphans
         def kind_for(key):
             return 'Saved' if key in orphans and not key.startswith('demo:') else communication_type(key)
-        ids = sorted(resources, key=lambda key: (kind_for(key), key))
+        order = list(self.sections)
+        ids = sorted(resources, key=lambda key: (order.index(kind_for(key)), key))
         if ids != self.ids or self.row_kinds != {key: kind_for(key) for key in ids}:
             for rows in self.sections.values():
                 while rows.get_first_child():
                     rows.remove(rows.get_first_child())
             self.labels, self.titles, self.device_actions, self.connect_buttons = {}, {}, {}, {}
+            self.device_rows, self.search_keys, self.art, self.latency = {}, {}, {}, {}
             for resource in ids:
                 kind = kind_for(resource)
-                details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                body = Gtk.Box(spacing=14)
+                image = Gtk.Image(pixel_size=44)
+                self.art[resource] = image
+                body.append(image)
+                details = column(spacing=5, hexpand=True, valign=Gtk.Align.CENTER)
+                body.append(details)
+                headline = Gtk.Box(spacing=8)
+                self.titles[resource] = short_label(css_classes=['device-title'])
+                headline.append(self.titles[resource])
+                headline.append(self.label(kind, 'gate-transport'))
+                details.append(headline)
                 if resource not in orphans:
-                    details.append(self.label(resource, 'dim-label'))
-                self.labels[resource] = self.label('', 'dim-label')
-                details.append(self.labels[resource])
-                actions = Gtk.Box(spacing=6)
+                    address = short_label(resource, css_classes=['gate-caption'])
+                    address.set_tooltip_text(resource)
+                    address.set_selectable(True)
+                    details.append(address)
+                status = column(spacing=4, valign=Gtk.Align.CENTER)
+                self.labels[resource] = short_label(max_width_chars=23, width_chars=18)
+                status.append(self.labels[resource])
+                self.latency[resource] = short_label(css_classes=['gate-caption'], max_width_chars=24)
+                status.append(self.latency[resource])
+                body.append(status)
+                actions = Gtk.Box(spacing=4)
                 toggle = self.icon_button('media-playback-start-symbolic', 'Connect', lambda resource=resource: self.connection_toggle(resource))
                 connection_action = Gtk.Box(spacing=6)
                 connection_action.append(Gtk.Image.new_from_icon_name('media-playback-start-symbolic'))
@@ -673,21 +844,25 @@ class Window(Gtk.ApplicationWindow):
                 actions.append(self.icon_button('emblem-system-symbolic', 'Device settings', lambda resource=resource: self.device_settings(resource)))
                 actions.append(self.icon_button('user-trash-symbolic', 'Forget…', lambda resource=resource: self.forget_device(resource)))
                 self.device_actions[resource] = actions
-                row = self.setting_row('', details, actions)
-                self.titles[resource] = row.get_first_child().get_first_child()
+                for button in (toggle.get_next_sibling(), actions.get_last_child()):
+                    button.add_css_class('flat')
+                body.append(actions)
+                row = Gtk.ListBoxRow(child=body, activatable=False, selectable=False)
+                self.device_rows[resource] = row
                 self.sections[kind].append(row)
-            for kind, rows in self.sections.items():
-                if rows.get_first_child() is None:
-                    rows.append(self.label(f'No {kind.lower()} instruments configured', 'dim-label'))
-            self.demo_section.get_parent().set_visible(any(kind_for(key) == 'Demo' for key in ids))
-            self.saved_section.get_parent().set_visible(any(kind_for(key) == 'Saved' for key in ids))
             self.ids = ids
             self.row_kinds = {key: kind_for(key) for key in ids}
         for resource in ids:
             device = live.get(resource)
             key, profile = self.profile_for(resource)
             name = (profile.get('name') or profile['identity']) if profile else (device or saved.get(resource, {})).get('name', 'Saved instrument')
-            self.titles[resource].set_text(name)
+            category = (device or profile or saved.get(resource, {})).get('category', '')
+            self.art[resource].set_from_paintable(illustration(category))
+            title = name if (profile or {}).get('name') else display_name(name)
+            self.titles[resource].set_text(title)
+            self.titles[resource].set_tooltip_text((profile or {}).get('identity') or name)
+            self.search_keys[resource] = ' '.join([title, name, resource, category.replace('_', ' '),
+                kind_for(resource), (profile or {}).get('identity', ''), (device or {}).get('device_type') or '']).casefold()
             button = self.connect_buttons[resource]
             connected = resource in self.connected
             title = 'Disconnect' if connected else 'Connect'
@@ -696,22 +871,43 @@ class Window(Gtk.ApplicationWindow):
             action.get_last_child().set_text(title)
             button.set_tooltip_text(title)
             button.update_property([Gtk.AccessibleProperty.LABEL], [title])
+            label = self.labels[resource]
+            detail = self.latency[resource]
             if not self.online:
                 text = 'Service offline'
             elif resource in orphans:
-                text = f"Saved profile · {profile['type']} · Serial: {profile.get('serial') or 'Unavailable'}"
+                text = 'Saved profile'
             elif not device:
-                text = 'Disconnected · Not currently available'
+                text = 'Disconnected'
             elif device['error']:
-                text = 'Disconnected · ' + device['error']
+                text = 'Disconnected'
             else:
-                text = f"{'Demo' if device['simulated'] else 'Connected'} · {device['category'].replace('_', ' ')}"
-            self.labels[resource].set_text(text)
+                text = 'Demo' if device['simulated'] else 'Connected'
+            label.set_text(('●  ' if connected else '○  ') + text)
+            if connected:
+                label.add_css_class('gate-good')
+            else:
+                label.remove_css_class('gate-good')
+            info = category.replace('_', ' ').capitalize()
+            if connected and device.get('read_duration_ms') is not None:
+                ms = device['read_duration_ms']
+                info += ' · <1 ms' if ms < 1 else f' · {ms:.0f} ms'
+            if resource in orphans:
+                info = profile.get('serial') or profile.get('type', '')
+            if self.online and device and device['error']:
+                info = device['error']
+            detail.set_text(info)
+            detail.set_tooltip_text(info)
+            detail.set_visible(bool(info))
+        self.filter_devices()
+        self.update_health(state)
 
     def refresh(self):
         if self.closed:
             return False
-        if not self.service_check_pending:
+        # systemctl needs a subprocess. D-Bus already tells the rest of the
+        # desktop whether acquisition is available.
+        if not self.service_check_pending and (self.service_link.get_active() or not self.online):
             self.service_check_pending = True
             def checked(ok, output, error):
                 self.service_check_pending = False
@@ -736,7 +932,7 @@ class Window(Gtk.ApplicationWindow):
                 for request in list(self.request_callbacks):
                     callback = self.request_callbacks.pop(request)
                     self.requests.discard(request)
-                    callback(dict(state='failed', error='The background service is unavailable. Check its status in Devices & Settings and try again.'))
+                    callback(dict(state='failed', error='The background service is unavailable. Check its status in Service & API and try again.'))
                 self.render_devices(self.view_state or dict(instruments=[]))
                 for view in self.experiment_views.values():
                     view.offline()
@@ -748,8 +944,8 @@ class Window(Gtk.ApplicationWindow):
                     self.syncing = False
                 control = state.get('control_api')
                 self.api.set_text(f"{control['url']}\nPrivate local token · Advanced commands {'enabled' if control['allow_raw'] else 'disabled'}" if control else 'Disabled')
-                self.render_devices(state)
                 self.render_experiments(state.get('experiments', {}))
+                self.render_devices(state)
                 for view in self.experiment_views.values():
                     view.update(state)
                 for request in list(self.requests):

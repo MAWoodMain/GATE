@@ -8,6 +8,7 @@ from gi.repository import Gtk
 from gate.experiments import BUCK_CONVERTER, validate_definition
 from gate.procedures import PROCEDURES, test_spec, load_template
 from gate.test_builder import TestBuilder
+from gate.desktop import step_buttons
 
 CAPABILITIES = {
     'measure.temperature': 'Temperature measurements',
@@ -40,6 +41,7 @@ class ExperimentEditor(Gtk.Dialog):
     def __init__(self, owner):
         super().__init__(title='New Experiment', transient_for=owner, modal=True,
                          default_width=740, default_height=720, use_header_bar=True)
+        self.add_css_class('gate-dialog')
         self.owner = owner
         self.saving = False
         self.identity = 'experiment_' + uuid.uuid4().hex
@@ -77,6 +79,8 @@ class ExperimentEditor(Gtk.Dialog):
         self.test_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         self.test_page.append(self.test_box)
         self.test_page.append(owner.button('Add Test', self.add_test))
+        self.steps = step_buttons(self.tabs, ('Overview', 'Equipment', 'Wiring', 'Tests'))
+        root.append(self.steps)
         self.error = owner.label('', 'error')
         self.error.set_visible(False)
         root.append(self.error)
@@ -101,6 +105,8 @@ class ExperimentEditor(Gtk.Dialog):
 
     def card(self, parent, collection):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.add_css_class('gate-surface')
+        box.add_css_class('form-card')
         parent.append(box)
         item = {'box': box}
         collection.append(item)
@@ -275,13 +281,14 @@ class ExperimentEditor(Gtk.Dialog):
         try:
             definition = self.definition()
             if not self.owner.online:
-                raise ValueError('Start the background service in Devices & Settings before creating an experiment.')
+                raise ValueError('Start the background service in Service & API before creating an experiment.')
             if not self.owner.experiments_supported:
-                raise ValueError('The running background service does not support experiments. Use Restart in Devices & Settings to load the updated service, then try Create again.')
+                raise ValueError('The running background service does not support experiments. Use Restart in Service & API to load the updated service, then try Create again.')
         except ValueError as exc:
             self.show_error(str(exc))
             return
         self.saving = True
+        self.steps.set_sensitive(False)
         self.tabs.set_sensitive(False)
         self.save_button.set_sensitive(False)
         self.get_widget_for_response(Gtk.ResponseType.CANCEL).set_sensitive(False)
@@ -294,11 +301,12 @@ class ExperimentEditor(Gtk.Dialog):
                     self.owner.navigation.select_row(row)
                 self.destroy()
             else:
+                self.steps.set_sensitive(True)
                 self.tabs.set_sensitive(True)
                 self.save_button.set_sensitive(True)
                 self.get_widget_for_response(Gtk.ResponseType.CANCEL).set_sensitive(True)
                 error = result.get('error', 'Unable to save experiment.')
                 if error == 'Unknown action':
-                    error = 'The running background service does not support experiments. Use Restart in Devices & Settings to load the updated service, then try Create again.'
+                    error = 'The running background service does not support experiments. Use Restart in Service & API to load the updated service, then try Create again.'
                 self.show_error(error)
         self.owner.command('save_experiment', experiment=definition, on_complete=completed)

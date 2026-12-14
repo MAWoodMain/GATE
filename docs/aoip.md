@@ -8,7 +8,7 @@ sent when connecting or polling.
 
 ## Connection
 
-In **Devices & Settings → Serial → Add…**, choose **AOIP SN-8310 / PJ-6301**,
+In **Add instrument → Serial port**, choose **AOIP SN-8310 / PJ-6301**,
 enter the adapter path, and match the instrument's baud rate and framing. Prefer
 `/dev/serial/by-id/…` to a changing `/dev/ttyUSB0` number. For agents:
 
