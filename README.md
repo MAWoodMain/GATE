@@ -49,6 +49,8 @@ The initial service uses a 1-second polling interval. Change it in **Background 
 
 ### GNOME top bar
 
+**Quit** asks for confirmation, stops the user service and hides the widget. This ends active runs and recordings. Check hardware output states separately. Start the service from GATE to restore the widget. Closing the main window alone leaves acquisition running.
+
 The installer copies the extension to your user extension directory. Log out and back in, then enable:
 
 ```bash

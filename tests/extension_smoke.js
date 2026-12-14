@@ -353,5 +353,15 @@ export async function run() {
     scope.setExpanded(false);
     extension._button.menu.close(false);
     await Scripting.sleep(300);
+    extension._quitBtn.emit('clicked', 1);
+    await Scripting.sleep(300);
+    check(extension._quitDialog, 'Quit confirmation did not open');
+    extension._quitDialog.close();
+    await Scripting.sleep(300);
+    check(extension._button.visible, 'Cancel hid the widget');
+    extension._suspendWidget();
+    check(!extension._button.visible && !extension._timer, 'Widget kept polling after quit');
+    extension._resumeWidget();
+    check(extension._button.visible && extension._timer, 'Widget did not resume');
     print('PASS: redesigned top bar pills, flattened instrument cards, 1-click toggles, inline range chips, offline drawer, focus preservation, confirmation rollback, independent channels, experiment lock and scan');
 }

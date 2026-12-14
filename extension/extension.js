@@ -6,6 +6,8 @@ import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
+import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -706,12 +708,19 @@ export default class GateExtension extends Extension {
 
         footerRow.add_child(this._clearBtn);
         footerRow.add_child(this._openBtn);
+        this._quitBtn = new St.Button({
+            style_class: 'gate-footer-btn', can_focus: true, label: 'Quit',
+            accessible_name: 'Quit GATE and stop the service',
+        });
+        this._quitBtn.connect('clicked', () => this._confirmQuit());
+        footerRow.add_child(this._quitBtn);
         footerItem.add_child(footerRow);
         this._button.menu.addMenuItem(footerItem);
 
         Main.panel.addToStatusArea(this.uuid, this._button);
         this._cancellable = new Gio.Cancellable();
         this._pending = false;
+        this._paused = false;
         this._monitor = false;
         this._lastRefresh = 0;
         this._changedId = Gio.DBus.session.signal_subscribe(
@@ -719,6 +728,79 @@ export default class GateExtension extends Extension {
                 this._monitor = true;
                 this._refresh();
             });
+        this._startPolling();
+    }
+
+    _confirmQuit() {
+        if (this._quitDialog || !this._quitBtn.reactive) return;
+        this._button.menu.close(false);
+        const dialog = new ModalDialog.ModalDialog();
+        this._quitDialog = dialog;
+        dialog.contentLayout.add_child(new Dialog.MessageDialogContent({
+            title: 'Quit GATE?',
+            description: 'This stops the background service, ends any recording or experiment and removes the top-bar widget. Check instrument outputs before quitting. Start the service in GATE to restore the widget.',
+        }));
+        dialog.setButtons([
+            {label: 'Cancel', key: Clutter.KEY_Escape, default: true, action: () => dialog.close()},
+            {label: 'Quit GATE', action: () => {
+                dialog.close();
+                this._stopService();
+            }},
+        ]);
+        dialog.connect('destroy', () => {
+            if (this._quitDialog === dialog) this._quitDialog = null;
+        });
+        if (!dialog.open()) dialog.destroy();
+    }
+
+    _stopService() {
+        this._quitBtn.reactive = false;
+        const lifetime = this._cancellable;
+        const failed = error => {
+            this._quitBtn.reactive = true;
+            Main.notifyError('Could not stop GATE', String(error));
+        };
+        try {
+            const proc = Gio.Subprocess.new(['systemctl', '--user', 'stop', 'gate.service'],
+                Gio.SubprocessFlags.STDERR_PIPE);
+            proc.communicate_utf8_async(null, lifetime, (process, result) => {
+                if (this._cancellable !== lifetime) return;
+                try {
+                    const [, , stderr] = process.communicate_utf8_finish(result);
+                    if (!process.get_successful()) return failed(stderr.trim() || 'Service stop failed');
+                    this._suspendWidget();
+                } catch (error) {
+                    failed(error);
+                }
+            });
+        } catch (error) {
+            failed(error);
+        }
+    }
+
+    _suspendWidget() {
+        this._paused = true;
+        if (this._timer) GLib.source_remove(this._timer);
+        this._timer = null;
+        this._button.hide();
+        // Stay dormant until the service owns its bus name again. Never
+        // auto-start the service or change the user's enabled extensions.
+        this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, BUS, Gio.BusNameWatcherFlags.NONE,
+            () => this._resumeWidget(), null);
+    }
+
+    _resumeWidget() {
+        if (!this._paused || !this._button) return;
+        Gio.bus_unwatch_name(this._watch);
+        this._watch = null;
+        this._paused = false;
+        this._quitBtn.reactive = true;
+        this._offline();
+        this._button.show();
+        this._startPolling();
+    }
+
+    _startPolling() {
         // Keep polling as a watchdog and for older services without signals.
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
             if (GLib.get_monotonic_time() - this._lastRefresh >= 900000)
@@ -1773,6 +1855,7 @@ export default class GateExtension extends Extension {
     }
 
     _refresh() {
+        if (this._paused) return;
         if (this._pending) {
             this._refreshAgain = true;
             return;
@@ -1800,6 +1883,10 @@ export default class GateExtension extends Extension {
     }
 
     disable() {
+        this._quitDialog?.destroy();
+        this._quitDialog = null;
+        if (this._watch) Gio.bus_unwatch_name(this._watch);
+        this._watch = null;
         if (this._changedId) Gio.DBus.session.signal_unsubscribe(this._changedId);
         this._changedId = null;
         if (this._timer) GLib.source_remove(this._timer);
