@@ -69,12 +69,7 @@ exclusive groups, reading-key reuse, range restoration and reconnection.
 
 ## Selection and saved settings
 
-The top-bar menu follows **instrument → channel → function**. A function's
-submenu has **Show in top bar** and its range selector. Independent channel
-controls, such as scope input scale, live directly under that channel. Selecting
-a range keeps the menus open and reports success only after confirmation.
-Offline or inactive-function range choices are disabled; activate the function
-first. Instruments without range control show an unavailable notice.
+The top-bar menu organizes controls by **instrument → channel → function**, flattening single-channel instruments directly inside the instrument card while showing collapsible channel headers for multi-channel instruments. Each function row includes a direct top-bar toggle switch and, when supported, an inline range button that expands a grid of selectable range chips. Independent channel controls, such as scope input scale, appear at the top of that channel. Selecting a range keeps the menu open and reports success only after confirmation. Offline or inactive-function range choices are disabled with an inline hint to activate the function first. Instruments without range control show a single subtle unavailable notice at the bottom of the instrument card.
 
 **Auto** is the default preference wherever the driver declares autorange. When
 a function is newly shown and has no saved range override, the top bar requests

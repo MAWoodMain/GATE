@@ -1,0 +1,666 @@
+/* GATE GNOME Shell Extension — Adwaita-aligned lab instrument UI */
+
+/* ── Top bar indicator ─────────────────────────────────────────────────── */
+
+.gate-panel-box {
+    spacing: 6px;
+}
+
+.gate-panel-brand {
+    spacing: 5px;
+}
+
+.gate-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background-color: rgba(255, 255, 255, 0.45);
+}
+
+.gate-dot-live {
+    background-color: #33d17a;
+}
+
+.gate-dot-recording {
+    background-color: #e01b24;
+    box-shadow: 0 0 6px rgba(224, 27, 36, 0.75);
+}
+
+.gate-dot-stale {
+    background-color: #f6d32d;
+}
+
+.gate-dot-offline {
+    background-color: rgba(255, 255, 255, 0.35);
+}
+
+.gate-panel-title {
+    font-weight: 700;
+}
+
+.gate-panel-stale-badge {
+    font-size: 0.78em;
+    font-weight: 700;
+    color: #1c1917;
+    background-color: #f6d32d;
+    border-radius: 4px;
+    padding: 1px 5px;
+}
+
+.gate-panel-rec-badge {
+    font-size: 0.78em;
+    font-weight: 700;
+    color: #ffffff;
+    background-color: #c01c28;
+    border-radius: 4px;
+    padding: 1px 5px;
+}
+
+.gate-panel-more-badge {
+    font-size: 0.8em;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.82);
+    background-color: rgba(255, 255, 255, 0.12);
+    border-radius: 99px;
+    padding: 0px 6px;
+}
+
+.gate-panel-chips {
+    spacing: 5px;
+}
+
+.gate-panel-chip {
+    background-color: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 99px;
+    padding: 0px 8px;
+    spacing: 5px;
+}
+
+.gate-panel-chip-offline {
+    background-color: rgba(246, 211, 45, 0.12);
+    border-color: rgba(246, 211, 45, 0.32);
+}
+
+.gate-panel-chip-warn {
+    background-color: rgba(224, 27, 36, 0.18);
+    border-color: rgba(246, 97, 81, 0.45);
+}
+
+.gate-chip-device {
+    font-size: 0.84em;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.68);
+    max-width: 96px;
+}
+
+.gate-chip-readings {
+    spacing: 6px;
+}
+
+.gate-chip-reading {
+    spacing: 3px;
+}
+
+.gate-chip-label {
+    font-size: 0.8em;
+    color: rgba(255, 255, 255, 0.58);
+}
+
+.gate-chip-value {
+    font-family: monospace;
+    font-feature-settings: "tnum" 1;
+    font-weight: 700;
+    font-size: 0.88em;
+}
+
+.gate-chip-value-muted {
+    color: rgba(255, 255, 255, 0.55);
+    font-weight: 500;
+}
+
+.gate-chip-value-warn {
+    color: #ff7b63;
+}
+
+.gate-chip-value-on {
+    color: #57e389;
+}
+
+/* ── Popup menu container ──────────────────────────────────────────────── */
+
+.gate-menu-box {
+    min-width: 390px;
+    max-width: 440px;
+}
+
+/* ── Popup header ──────────────────────────────────────────────────────── */
+
+.gate-header-item {
+    padding-top: 8px;
+    padding-bottom: 8px;
+}
+
+.gate-header-row {
+    spacing: 10px;
+}
+
+.gate-header-text {
+    spacing: 2px;
+}
+
+.gate-header-title-row {
+    spacing: 7px;
+}
+
+.gate-header-title {
+    font-size: 1.05em;
+    font-weight: 700;
+}
+
+.gate-header-subtitle {
+    font-size: 0.84em;
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.gate-header-actions {
+    spacing: 6px;
+}
+
+.gate-icon-btn {
+    border-radius: 99px;
+    padding: 6px;
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.gate-icon-btn:hover,
+.gate-icon-btn:focus {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.gate-icon-btn:active {
+    background-color: rgba(255, 255, 255, 0.24);
+}
+
+.gate-icon-btn:insensitive {
+    opacity: 0.4;
+}
+
+/* ── Status / Error banner ─────────────────────────────────────────────── */
+
+.gate-banner-item {
+    padding-top: 2px;
+    padding-bottom: 6px;
+}
+
+.gate-banner-box {
+    border-radius: 8px;
+    padding: 7px 10px;
+    spacing: 8px;
+    background-color: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.gate-banner-error {
+    background-color: rgba(224, 27, 36, 0.2);
+    border-color: rgba(246, 97, 81, 0.45);
+}
+
+.gate-banner-warn {
+    background-color: rgba(246, 211, 45, 0.14);
+    border-color: rgba(246, 211, 45, 0.35);
+}
+
+.gate-banner-busy {
+    background-color: rgba(53, 132, 228, 0.2);
+    border-color: rgba(98, 160, 234, 0.45);
+}
+
+.gate-banner-text {
+    font-size: 0.84em;
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.gate-banner-dismiss {
+    border-radius: 99px;
+    padding: 2px;
+}
+
+.gate-banner-dismiss:hover,
+.gate-banner-dismiss:focus {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+/* ── Empty state ───────────────────────────────────────────────────────── */
+
+.gate-empty-item {
+    padding: 16px 14px;
+}
+
+.gate-empty-title {
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.78);
+}
+
+.gate-empty-sub {
+    font-size: 0.84em;
+    color: rgba(255, 255, 255, 0.52);
+    margin-top: 2px;
+}
+
+/* ── Instrument accordion header ───────────────────────────────────────── */
+
+.gate-device-header {
+    padding-top: 7px;
+    padding-bottom: 7px;
+    border-radius: 8px;
+}
+
+.gate-device-header-expanded {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.gate-device-row {
+    spacing: 8px;
+}
+
+.gate-chevron {
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.gate-cat-badge {
+    font-size: 0.72em;
+    font-weight: 700;
+    border-radius: 5px;
+    padding: 2px 6px;
+    min-width: 32px;
+    text-align: center;
+    background-color: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.gate-cat-multimeter {
+    background-color: rgba(53, 132, 228, 0.28);
+    color: #99c1f1;
+}
+
+.gate-cat-power_supply {
+    background-color: rgba(255, 120, 0, 0.28);
+    color: #ffbe6f;
+}
+
+.gate-cat-oscilloscope {
+    background-color: rgba(145, 65, 172, 0.32);
+    color: #dc8add;
+}
+
+.gate-cat-calibrator {
+    background-color: rgba(46, 194, 126, 0.26);
+    color: #8ff0a4;
+}
+
+.gate-cat-smu {
+    background-color: rgba(28, 173, 185, 0.28);
+    color: #8ee6ed;
+}
+
+.gate-cat-offline {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.5);
+}
+
+.gate-device-text {
+    spacing: 1px;
+}
+
+.gate-device-title {
+    font-weight: 600;
+}
+
+.gate-device-title-offline {
+    color: rgba(255, 255, 255, 0.62);
+}
+
+.gate-device-sub {
+    font-size: 0.78em;
+    color: rgba(255, 255, 255, 0.52);
+}
+
+.gate-device-preview {
+    font-family: monospace;
+    font-feature-settings: "tnum" 1;
+    font-size: 0.88em;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.88);
+    padding-left: 6px;
+}
+
+.gate-device-preview-muted {
+    font-family: inherit;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.48);
+}
+
+.gate-device-preview-pinned {
+    font-family: inherit;
+    font-size: 0.78em;
+    font-weight: 600;
+    color: #f6d32d;
+    background-color: rgba(246, 211, 45, 0.14);
+    border-radius: 99px;
+    padding: 1px 7px;
+}
+
+/* ── Expanded instrument body ──────────────────────────────────────────── */
+
+.gate-device-body {
+    margin-left: 14px;
+    margin-right: 4px;
+    margin-bottom: 4px;
+    padding-left: 10px;
+    border-left: 2px solid rgba(255, 255, 255, 0.14);
+}
+
+.gate-output-item {
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+
+.gate-output-row {
+    spacing: 7px;
+    border-radius: 7px;
+    padding: 5px 10px;
+    background-color: rgba(255, 120, 0, 0.18);
+    border: 1px solid rgba(255, 190, 111, 0.3);
+}
+
+.gate-output-item:hover .gate-output-row,
+.gate-output-item:focus .gate-output-row {
+    background-color: rgba(255, 120, 0, 0.3);
+}
+
+.gate-output-item:insensitive .gate-output-row {
+    background-color: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+.gate-output-label {
+    font-weight: 600;
+    font-size: 0.9em;
+    color: #ffbe6f;
+}
+
+.gate-output-item:insensitive .gate-output-label {
+    color: rgba(255, 255, 255, 0.45);
+}
+
+/* ── Multi-channel header ──────────────────────────────────────────────── */
+
+.gate-channel-header {
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+
+.gate-channel-row {
+    spacing: 6px;
+}
+
+.gate-channel-title {
+    font-size: 0.82em;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.72);
+    letter-spacing: 0.4px;
+}
+
+.gate-channel-preview {
+    font-family: monospace;
+    font-feature-settings: "tnum" 1;
+    font-size: 0.82em;
+    color: rgba(255, 255, 255, 0.56);
+}
+
+/* ── Function measurement row (1-click toggle) ─────────────────────────── */
+
+.gate-fn-item {
+    padding-top: 5px;
+    padding-bottom: 5px;
+    border-radius: 6px;
+}
+
+.gate-fn-row {
+    spacing: 8px;
+}
+
+.gate-fn-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background-color: transparent;
+}
+
+.gate-fn-dot-active {
+    background-color: #33d17a;
+}
+
+.gate-fn-dot-pinned {
+    background-color: #62a0ea;
+}
+
+.gate-fn-label {
+    font-size: 0.92em;
+}
+
+.gate-fn-label-inactive {
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.gate-fn-value {
+    font-family: monospace;
+    font-feature-settings: "tnum" 1;
+    font-size: 0.88em;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.92);
+    text-align: right;
+}
+
+.gate-fn-value-muted {
+    font-family: inherit;
+    font-weight: 400;
+    font-size: 0.82em;
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.gate-fn-value-pending {
+    font-family: inherit;
+    font-weight: 500;
+    font-size: 0.82em;
+    color: #99c1f1;
+}
+
+.gate-fn-value-warn {
+    color: #ff7b63;
+}
+
+.gate-fn-value-on {
+    color: #57e389;
+}
+
+/* ── Inline Range pill & chip tray ─────────────────────────────────────── */
+
+.gate-range-pill {
+    border-radius: 99px;
+    padding: 2px 8px;
+    font-size: 0.76em;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.gate-range-pill:hover,
+.gate-range-pill:focus {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.gate-range-pill-open {
+    background-color: rgba(53, 132, 228, 0.28);
+    border-color: rgba(98, 160, 234, 0.55);
+    color: #ffffff;
+}
+
+.gate-range-pill-inactive {
+    background-color: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.gate-range-header-item {
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
+.gate-range-header-row {
+    spacing: 8px;
+}
+
+.gate-range-header-label {
+    font-size: 0.84em;
+    color: rgba(255, 255, 255, 0.72);
+}
+
+.gate-range-tray-item {
+    padding-top: 2px;
+    padding-bottom: 6px;
+}
+
+.gate-range-tray {
+    background-color: rgba(0, 0, 0, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 7px 8px;
+    spacing: 5px;
+}
+
+.gate-range-hint {
+    font-size: 0.78em;
+    color: rgba(255, 255, 255, 0.55);
+    padding-bottom: 2px;
+}
+
+.gate-range-grid-row {
+    spacing: 5px;
+}
+
+.gate-range-chip {
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 0.8em;
+    font-weight: 500;
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.88);
+    text-align: center;
+}
+
+.gate-range-chip:hover,
+.gate-range-chip:focus {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.gate-range-chip-active {
+    background-color: #3584e4;
+    border-color: #62a0ea;
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.gate-range-chip-active:hover,
+.gate-range-chip-active:focus {
+    background-color: #4a93ea;
+}
+
+.gate-range-chip-pending {
+    background-color: rgba(53, 132, 228, 0.35);
+    border-color: rgba(98, 160, 234, 0.65);
+}
+
+.gate-range-chip-disabled {
+    opacity: 0.4;
+}
+
+.gate-range-note-item {
+    padding-top: 2px;
+    padding-bottom: 4px;
+}
+
+.gate-range-note {
+    font-size: 0.76em;
+    color: rgba(255, 255, 255, 0.45);
+}
+
+/* ── Offline collapsible section ───────────────────────────────────────── */
+
+.gate-offline-header {
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+.gate-offline-row {
+    spacing: 8px;
+}
+
+.gate-offline-title {
+    font-size: 0.84em;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.62);
+}
+
+.gate-offline-badge {
+    font-size: 0.76em;
+    font-weight: 600;
+    color: #f6d32d;
+    background-color: rgba(246, 211, 45, 0.14);
+    border-radius: 99px;
+    padding: 1px 7px;
+}
+
+/* ── Footer ────────────────────────────────────────────────────────────── */
+
+.gate-footer-item {
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+.gate-footer-row {
+    spacing: 8px;
+}
+
+.gate-footer-btn {
+    border-radius: 7px;
+    padding: 6px 12px;
+    font-size: 0.88em;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.gate-footer-btn:hover,
+.gate-footer-btn:focus {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.gate-footer-btn:insensitive {
+    opacity: 0.4;
+}
+
+.gate-footer-btn-primary {
+    background-color: rgba(53, 132, 228, 0.25);
+    border-color: rgba(98, 160, 234, 0.4);
+    color: #ffffff;
+}
+
+.gate-footer-btn-primary:hover,
+.gate-footer-btn-primary:focus {
+    background-color: rgba(53, 132, 228, 0.42);
+}
