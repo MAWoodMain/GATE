@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 from gate import __version__
 
 MAX_COMMAND_BYTES = 1048576
+MAX_COMMAND_WAIT_MS = 2000
 
 ACTIONS = {'start_experiment_sequence', 'demo_experiment', 'start_experiment', 'cancel_experiment', 'save_experiment', 'delete_experiment', 'check_experiment', 'scan', 'connect', 'edit_device', 'instrument_settings', 'display_measurements', 'copy_settings', 'forget', 'disconnect', 'settings', 'demo', 'record', 'stop_recording', 'select_function',
            'select_range', 'configure_output', 'source', 'static', 'sweep', 'output', 'cancel_sweep', 'query', 'write'}
@@ -58,25 +59,34 @@ class ControlServer:
                 if not self.authorized():
                     return
                 parts = urlsplit(self.path).path.strip('/').split('/')
-                state = owner.engine.snapshot()
                 if parts == ['v1', 'health']:
                     self.reply(200, {'api_version': 1, 'version': __version__, 'service': 'GATE', 'allow_raw': owner.allow_raw,
                                      'actions': sorted(ACTIONS if owner.allow_raw else ACTIONS-{'query','write'})})
                 elif parts == ['v1', 'state']:
-                    self.reply(200, state)
+                    self.reply(200, owner.engine.snapshot())
                 elif parts == ['v1', 'experiment-runs']:
+                    state = owner.engine.snapshot('experiment_run', 'experiment_runs', 'experiment_sequence')
                     self.reply(200, {'active': state.get('experiment_run'), 'runs': state.get('experiment_runs', []), 'sequence': state.get('experiment_sequence')})
                 elif parts == ['v1', 'experiments']:
-                    self.reply(200, {'experiments': state['experiments']})
+                    self.reply(200, owner.engine.snapshot('experiments'))
                 elif parts == ['v1', 'instruments']:
+                    state = owner.engine.snapshot('instruments', 'updated_utc_ns')
                     self.reply(200, {'instruments': state['instruments'], 'updated_utc_ns': state.get('updated_utc_ns')})
                 elif len(parts) == 3 and parts[:2] == ['v1', 'instruments']:
+                    state = owner.engine.snapshot('connections', 'instruments')
                     identity = unquote(parts[2])
                     key = state.get('connections', {}).get(identity, {}).get('instrument') or identity
                     device = next((d for d in state['instruments'] if d['id'] == key), None)
                     self.reply(200 if device else 404, device or {'error': 'Instrument not found'})
                 elif len(parts) == 3 and parts[:2] == ['v1', 'commands']:
-                    result = state.get('commands', {}).get(parts[2])
+                    try:
+                        wait_ms = int(self.headers.get('X-GATE-Wait-Ms', '0'))
+                        if not 0 <= wait_ms <= MAX_COMMAND_WAIT_MS:
+                            raise ValueError
+                    except ValueError:
+                        self.reply(400, {'error': f'X-GATE-Wait-Ms must be 0–{MAX_COMMAND_WAIT_MS}'})
+                        return
+                    result = owner.engine.command_status(parts[2], wait_ms / 1000)
                     self.reply(200 if result else 404, result or {'error': 'Command not found or expired'})
                 else:
                     self.reply(404, {'error': 'Unknown endpoint'})
@@ -122,6 +132,7 @@ class ControlServer:
                                        kwargs={'poll_interval': .1}, daemon=True)
         self.path = self.directory / 'control.json'
         self.manifest = {'api_version': 1, 'url': f'http://127.0.0.1:{self.port}',
+                         'max_command_wait_ms': MAX_COMMAND_WAIT_MS,
                          'token': self.token, 'pid': os.getpid(), 'allow_raw': allow_raw}
         temporary = self.directory / f'control-{uuid.uuid4()}.tmp'
         try:

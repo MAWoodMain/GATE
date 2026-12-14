@@ -68,6 +68,12 @@ Every request requires `Authorization: Bearer <token>`. POST bodies require `Con
 | `POST /v1/commands` | Submit an action; returns HTTP 202 and `{id,state,status_url}` |
 | `GET /v1/commands/<id>` | Poll queued/running/succeeded/failed operation state |
 
+By default, a status GET returns immediately. When the manifest advertises
+`max_command_wait_ms`, send the optional `X-GATE-Wait-Ms` header with an integer
+from 0 through that limit (currently 2000) to wait for completion. The server
+returns the current status if time runs out. Repeat the GET for a pending command.
+`GateClient.command` uses this automatically and falls back to polling older services.
+
 For example, submit `{"action":"select_function","instrument":"<exact ID from discovery>","function":"OHMS"}`. A 202 acknowledges queueing, **not hardware success**. Poll the returned status URL until `succeeded` or `failed`. Terminal results include `finished_utc_ns` and either `result` or `error`. Only the latest 100 command results are retained in memory; restart clears them.
 
 Missing/wrong tokens return 401. Browser/foreign-host requests or disabled raw operations return 403. Malformed actions/JSON return 400; wrong content type returns 415; oversized bodies return 413. A well-formed action that fails on the device returns a **failed command result**, even though submission returned 202.

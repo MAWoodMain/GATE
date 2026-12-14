@@ -57,6 +57,7 @@ class Engine:
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
         self.lock = threading.Lock()
+        self.command_finished = threading.Condition(self.lock)
         self.state = dict(secondary_measurements_version=1, experiment_spec_version=1, experiment_sequence=None, experiment_sequence_version=1, experiment_run=None, experiment_runs=copy.deepcopy(self.experiment_history), experiment_execution_version=1, experiments=copy.deepcopy(self.experiments), instruments=[], recording=False, log_path="", tick=0,
                           interval_s=self.interval, configured_resources=sorted(self.saved_resources), saved_devices=copy.deepcopy(self.saved_devices), instrument_profiles=copy.deepcopy(self.instrument_profiles), connections=copy.deepcopy(self.connections), controls={}, commands={}, status="Ready", inventory=discovery.usb_inventory(), demo=False)
         self.thread = None
@@ -82,7 +83,8 @@ class Engine:
                 self.state["commands"][request] = dict(state="running", action=action)
         try:
             data = self.command(action, args)
-            control = self.snapshot()["controls"].get(request)
+            with self.lock:
+                control = self.state["controls"].get(request)
             if control and control["state"] == "failed":
                 raise ValueError(control["error"])
             result = dict(state="succeeded", action=action, result=data)
@@ -91,12 +93,25 @@ class Engine:
             result = dict(state="failed", action=action, error=str(exc))
         result["finished_utc_ns"] = time.time_ns()
         if request:
-            with self.lock:
+            with self.command_finished:
                 self.state["commands"][request] = result
+                self.command_finished.notify_all()
         return result
-    def snapshot(self):
+
+    def command_status(self, request, timeout=0):
+        """Wait for a terminal status without blocking the acquisition owner."""
+        with self.command_finished:
+            commands = self.state["commands"]
+            if timeout:
+                self.command_finished.wait_for(
+                    lambda: request not in commands or commands[request]["state"] in ("failed", "succeeded"),
+                    timeout)
+            return copy.deepcopy(commands.get(request))
+
+    def snapshot(self, *fields):
         with self.lock:
-            return copy.deepcopy(self.state)
+            state = {key: self.state[key] for key in fields if key in self.state} if fields else self.state
+            return copy.deepcopy(state)
     def _status(self, message):
         with self.lock:
             self.state["status"] = message

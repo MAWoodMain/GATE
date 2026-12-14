@@ -42,7 +42,8 @@ class ControlTests(unittest.TestCase):
             with urlopen(request, timeout=2) as response:
                 return response.status, json.load(response)
         except HTTPError as error:
-            return error.code, json.load(error)
+            with error:
+                return error.code, json.load(error)
     def completed(self, identifier):
         return self.wait(lambda: (result if result.get('state') in ('succeeded','failed') else None)
                          if (result := self.request('/v1/commands/'+identifier)[1]) else None)
@@ -60,6 +61,55 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(device['category'],'power_supply')
         self.assertEqual(os.stat(self.control.path).st_mode & 0o777,0o600)
         self.assertEqual(self.control.server.server_address[0],'127.0.0.1')
+    def test_client_waits_for_completion_without_repeated_requests(self):
+        from threading import Event
+        from unittest.mock import patch
+        from gate.client import GateClient
+        client = GateClient(self.control.path)
+        waiting = Event()
+        wait_for = self.engine.command_finished.wait_for
+
+        def signal_waiter(*args):
+            waiting.set()
+            return wait_for(*args)
+
+        def command(action, args):
+            if not waiting.wait(1):
+                raise AssertionError('Client did not wait for command completion')
+            return 'done'
+
+        with patch.object(self.engine.command_finished, 'wait_for', signal_waiter), \
+             patch.object(self.engine, 'command', command), \
+             patch.object(client, 'request', wraps=client.request) as requests:
+            self.assertEqual(client.command('demo')['result'], 'done')
+            self.assertEqual(requests.call_count, 2)
+        with self.assertRaises(RuntimeError):
+            client.command('static', instrument='missing', voltage=1)
+
+    def test_bounded_status_wait_and_legacy_client(self):
+        from threading import Event
+        from unittest.mock import patch
+        from gate.client import GateClient
+        release = Event()
+        with patch.object(self.engine, 'command', lambda *args: release.wait(2)):
+            _, accepted = self.request('/v1/commands', dict(action='demo'))
+            path = accepted['status_url']
+            try:
+                for invalid in ('-1', '2001', 'bad'):
+                    self.assertEqual(self.request(path, headers={'X-GATE-Wait-Ms':invalid})[0], 400)
+                self.assertIn(self.request(path, headers={'X-GATE-Wait-Ms':'5'})[1]['state'],
+                              ('queued', 'running'))
+            finally:
+                release.set()
+            self.assertEqual(self.completed(accepted['id'])['state'], 'succeeded')
+        legacy = self.control.manifest.copy()
+        del legacy['max_command_wait_ms']
+        self.control.path.write_text(json.dumps(legacy))
+        client = GateClient(self.control.path)
+        with patch.object(client, 'request', wraps=client.request) as requests:
+            self.assertEqual(client.command('settings', interval=1)['state'], 'succeeded')
+            self.assertEqual(requests.call_args.kwargs['wait_ms'], 0)
+
     def test_experiment_api(self):
         status, body = self.request('/v1/experiments')
         self.assertEqual(status, 200)
