@@ -38,13 +38,33 @@ def identifier(text):
     return value
 
 
-def terminals(text, optional=False):
+def terminal_labels(text, optional=False):
+    """Keep the typed label for the diagram and a schema-safe ID for wiring."""
+    labels = {}
     if optional and not text.strip():
-        return []
-    values = [identifier(item) for item in text.split(',')]
-    if len(set(values)) != len(values):
-        raise ValueError('Terminal names must be distinct within each device.')
-    return values
+        return labels
+    for part in text.split(','):
+        label = part.strip()
+        if not label:
+            raise ValueError('Enter a name for each terminal between commas.')
+        # Expand polarity at the edges before slugging. Keep internal hyphens
+        # as word separators, e.g. sense-high still means sense_high.
+        value = re.sub(r'^[+\-−]|[+\-−]$', lambda m: ' positive ' if m[0] == '+' else ' negative ', label)
+        key = identifier(value)
+        if key in labels:
+            raise ValueError(f'“{labels[key]}” and “{label}” both identify “{key}”. Use distinct terminal names.')
+        labels[key] = label
+    return labels
+
+
+def terminals(text, optional=False):
+    return list(terminal_labels(text, optional))
+
+
+class EndpointError(ValueError):
+    def __init__(self, message, step):
+        super().__init__(message)
+        self.step = step
 
 
 class ExperimentEditor(Gtk.Dialog):
@@ -88,7 +108,7 @@ class ExperimentEditor(Gtk.Dialog):
         setup = column(spacing=12, css_classes=['gate-surface', 'form-card'])
         self.general.append(setup)
         self.name = self.field(setup, 'Experiment name', 'e.g. Sensor output stability')
-        self.description = self.field(setup, 'Purpose', 'What do you want to find out?')
+        self.description = self.field(setup, 'Purpose (required)', 'What do you want to find out?')
         line = Gtk.Box(spacing=16, homogeneous=True)
         setup.append(line)
         left, right = column(spacing=8), column(spacing=8)
@@ -96,7 +116,7 @@ class ExperimentEditor(Gtk.Dialog):
         line.append(right)
         self.dut_name = self.field(left, 'Device under test', 'e.g. Sensor board')
         self.dut_terminals = self.field(right, 'Terminals on the device', 'e.g. Signal, Ground')
-        right.append(owner.label('Separate terminal names with commas.', 'gate-caption'))
+        right.append(owner.label('Separate with commas, e.g. IN_+, IN_-, OUT_+, OUT_-.', 'gate-caption'))
 
         self.equipment = self.page('Equipment', 'Build your bench',
             'Add a role for each instrument. Choose the actual hardware when you run the experiment.')
@@ -125,7 +145,8 @@ class ExperimentEditor(Gtk.Dialog):
         title = owner.label('Connections', 'section-title')
         title.set_hexpand(True)
         bar.append(title)
-        bar.append(owner.button('Add with pickers', self.add_wire))
+        self.add_picker = owner.button('Add with pickers', self.add_wire)
+        bar.append(self.add_picker)
         self.wire_box = column(spacing=6)
         self.wiring.append(self.wire_box)
 
@@ -320,15 +341,22 @@ class ExperimentEditor(Gtk.Dialog):
         components = [('dut', self.dut_name, self.dut_terminals, False)] + [
             (role['key'].get_text().strip(), role['name'], role['terminals'], role['optional'].get_active()) for role in self.roles]
         if len({entry[0] for entry in components}) != len(components):
-            raise ValueError('Use distinct equipment identifiers and reserve dut for the device under test.')
+            raise EndpointError('Use distinct equipment identifiers and reserve dut for the device under test.', 1)
         for identity, name, field, optional in components:
-            if not name.get_text().strip() or not identity:
-                raise ValueError('Give every device and role a name and identifier.')
+            step = 0 if identity == 'dut' else 1
+            title = name.get_text().strip()
+            if not title or not identity:
+                raise EndpointError('Name the device under test.' if not step else
+                                    'Give each equipment role a name and identifier.', step)
             if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', identity):
-                raise ValueError('Check the role identifier for ' + name.get_text().strip() +
-                                 '. Start with a lowercase letter and use lowercase letters, digits or underscores.')
-            for terminal in terminals(field.get_text(), optional):
-                entries.append((identity + '.' + terminal, name.get_text().strip() + ' · ' + terminal.replace('_', ' ')))
+                raise EndpointError('Check the role identifier for ' + title +
+                                    '. Start with a lowercase letter and use lowercase letters, digits or underscores.', step)
+            try:
+                labels = terminal_labels(field.get_text(), optional)
+            except ValueError as exc:
+                raise EndpointError(f'{title} · {exc}', step) from exc
+            for terminal, label in labels.items():
+                entries.append((identity + '.' + terminal, title + ' · ' + label))
         return entries
 
     def refresh_wires(self):
@@ -355,24 +383,35 @@ class ExperimentEditor(Gtk.Dialog):
         self.show_error('')
         self.save_button.set_visible(number == 4)
         if number == 2:
-            if self.board:
-                self.diagram.remove(self.board)
-                self.board = None
+            self.clear_diagram()
             try:
                 choices = self.refresh_wires()
                 self.board = WiringBoard(choices, self.pairs(), self.connect_pins)
                 self.diagram.append(self.board)
                 self.update_board()
-                self.wire_box.set_sensitive(True)
-            except ValueError as exc:
-                self.wire_box.set_sensitive(False)
-                self.show_error('Check device and equipment terminals. ' + str(exc))
+            except EndpointError as exc:
+                self.show_issue(self.diagram, str(exc), exc.step)
+            self.wire_box.set_sensitive(self.board is not None)
+            self.add_picker.set_sensitive(self.board is not None)
         if number == 3:
             for test in self.tests:
                 self.sync_roles(test)
         if number == 4:
             self.save_button.set_sensitive(True)
             self.show_review()
+
+    def clear_diagram(self):
+        while self.diagram.get_first_child():
+            self.diagram.remove(self.diagram.get_first_child())
+        self.board = None
+
+    def show_issue(self, parent, message, step):
+        warning = column(spacing=12, css_classes=['gate-surface', 'form-card'])
+        warning.append(self.owner.label('Needs attention', 'section-title'))
+        warning.append(self.owner.label(message))
+        label = ('Setup', 'Equipment', 'Wiring', 'Tests')[step]
+        warning.append(self.owner.button('Return to ' + label, lambda: self.tabs.set_current_page(step)))
+        parent.append(warning)
 
     def connect_pins(self, first, second):
         if (first, second) in self.pairs() or (second, first) in self.pairs():
@@ -452,12 +491,7 @@ class ExperimentEditor(Gtk.Dialog):
             definition = self.definition()
         except ValueError as exc:
             self.save_button.set_sensitive(False)
-            warning = column(spacing=12, css_classes=['gate-surface', 'form-card'])
-            warning.append(self.owner.label('Needs attention', 'section-title'))
-            warning.append(self.owner.label(str(exc)))
-            label = ('Setup', 'Equipment', 'Wiring', 'Tests')[step]
-            warning.append(self.owner.button('Return to ' + label, lambda: self.tabs.set_current_page(step)))
-            self.review_content.append(warning)
+            self.show_issue(self.review_content, str(exc), exc.step if isinstance(exc, EndpointError) else step)
             return
         intro = column(spacing=6, css_classes=['gate-surface', 'form-card'])
         intro.append(self.owner.label(definition['name'], 'section-title'))
@@ -556,9 +590,7 @@ class ExperimentEditor(Gtk.Dialog):
 
     def load_example(self, kind='converter'):
         self.mark_starter(kind)
-        if self.board:
-            self.diagram.remove(self.board)
-            self.board = None
+        self.clear_diagram()
         example = copy.deepcopy(BUCK_CONVERTER)
         if kind == 'capture':
             example = dict(name='Meter capture', description='Record readings over time.',

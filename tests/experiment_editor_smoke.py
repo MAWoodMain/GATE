@@ -38,6 +38,44 @@ try:
             dialogs.append(editor)
             editor.response(Gtk.ResponseType.ACCEPT)
             assert editor.error.get_visible() and not editor.saving
+            # The four signed labels from a blank draft must survive wiring,
+            # review and serialization, including signed equipment pins.
+            editor.name.set_text('Test')
+            editor.description.set_text('Check terminal polarity')
+            editor.dut_name.set_text('xxx')
+            editor.dut_terminals.set_text('IN_+,IN_-,OUT_+,OUT_-')
+            editor.add_preset('supply')
+            editor.add_preset('load')
+            editor.roles[0]['terminals'].set_text('+,−')
+            editor.tabs.set_current_page(2)
+            for label, pin, role, polarity in [
+                    ('IN_+', 'in_positive', 'supply', 'positive'),
+                    ('IN_-', 'in_negative', 'supply', 'negative'),
+                    ('OUT_+', 'out_positive', 'load', 'positive'),
+                    ('OUT_-', 'out_negative', 'load', 'negative')]:
+                assert editor.board.pin_labels['dut.' + pin] == 'xxx · ' + label
+                editor.board.ports['dut.' + pin].emit('clicked')
+                editor.board.ports[role + '.' + polarity].emit('clicked')
+            editor.tabs.set_current_page(4)
+            assert editor.save_button.get_sensitive()
+            signed = editor.definition()
+            assert signed['dut']['terminals'] == ['in_positive', 'in_negative', 'out_positive', 'out_negative']
+            assert signed['connections'] == [['dut.' + pin, role + '.' + polarity]
+                for pin, role, polarity in [('in_positive', 'supply', 'positive'), ('in_negative', 'supply', 'negative'),
+                                             ('out_positive', 'load', 'positive'), ('out_negative', 'load', 'negative')]]
+            editor.tabs.set_current_page(0)
+            editor.dut_terminals.set_text('IN_+, IN positive')
+            editor.tabs.set_current_page(2)
+            assert not editor.board and not editor.add_picker.get_sensitive()
+            warning = editor.diagram.get_first_child()
+            assert 'IN_+' in warning.get_first_child().get_next_sibling().get_text()
+            warning.get_last_child().emit('clicked')
+            assert editor.tabs.get_current_page() == 0
+            editor.dut_terminals.set_text('IN_+,IN_-,OUT_+,OUT_-')
+            editor.tabs.set_current_page(2)
+            assert editor.add_picker.get_sensitive() and editor.definition() == signed
+            editor.tabs.set_current_page(0)
+            editor.load_example('blank')
             # Starter cards build real, service-compatible definitions.
             editor.starters['capture'].emit('clicked')
             assert len(editor.definition()['connections']) == 2
