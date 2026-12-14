@@ -38,6 +38,16 @@ The driver reads `FUNC1?`, `MOD?`, and `VAL?`. It exposes all ten primary functi
 
 The Fluke protocol returns command echo and an explicit completion prompt. GATE waits for the complete prompt before starting another transaction, handles command/execution errors without losing framing, and closes a timed-out connection. A serial device-clear at connection discards unfinished communications without resetting measurement settings. The host serial port stays in raw mode when closed to avoid an echo loop with the meter; the meter's own configuration is unchanged. The serial transport is implemented with Python's standard library and does not need pyserial.
 
+At 1200 baud and above, the driver requests `FUNC1?;MOD?;VAL?;FUNC1?;MOD?`
+in one transaction, retaining both consistency checks. A second value still
+requires a separate `FUNC2?`. The transport retains its 50 ms inter-command
+guard. At lower speeds GATE uses individual queries to keep echoed replies
+within the timeout. A complete error prompt or unexpected field count switches
+the connection to individual queries. Timeouts still close the connection.
+
+On the attached Fluke 45, six primary-only compound queries took about 0.31 s
+each, compared with about 0.63 s per reading using five guarded queries.
+
 ## Validation
 
 On the attached meter, `*IDN?` returned a Fluke 45 identity; `FUNC1?` returned `VDC`, `MOD?` returned zero, and the primary reading was approximately 0.17 mV with the current inputs. The secondary display was inactive. Communication is verified; measurement accuracy has not been calibrated or compared against a known reference.

@@ -74,6 +74,7 @@ class DriverTests(unittest.TestCase):
     def test_readback_and_parallel_unavailable_output(self):
         t, d = device()
         readings = {r.channel: r for r in d.read()}
+        self.assertEqual(t.commands, ['V1O?', 'I1O?', 'V1?', 'I1?', 'OP1?'])
         self.assertAlmostEqual(readings['power'].value, 3.299 * .002)
         self.assertEqual(readings['set_voltage'].value, 3.3)
         self.assertEqual(readings['output_enabled'].value, 0.)
@@ -82,6 +83,7 @@ class DriverTests(unittest.TestCase):
             for mode in ('0', '1', '2'):
                 t.config = mode; t.commands.clear()
                 readings = {r.channel: r for r in d.read()}
+                self.assertEqual(t.commands[0], 'CONFIG?')
                 self.assertEqual(len(readings), d.output_count * 6)
                 if mode == '1':
                     self.assertEqual(readings['output2.voltage'].quality, 'unavailable')

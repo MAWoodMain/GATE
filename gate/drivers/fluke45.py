@@ -3,6 +3,7 @@ import math
 import re
 from gate.model import Reading, MeasurementFunction, RangeControl, RangeOption
 from gate.ranges import range_option
+from gate.serial import CommandError
 
 FUNCTIONS = {
     'VDC': 'V', 'VAC': 'V', 'VACDC': 'V', 'ADC': 'A', 'AAC': 'A',
@@ -51,6 +52,7 @@ class Fluke45:
         self.id = transport.resource
         self.name = identity.strip()
         self.current_function = None
+        self._batch = getattr(transport, "display_batch", False)
         self._settling = False
 
     def functions(self):
@@ -120,18 +122,35 @@ class Fluke45:
                 self.transport.timeout = timeout
             self._settling = False
 
+    def _display_fields(self):
+        if self._batch:
+            try:
+                reply = self.transport.query('FUNC1?;MOD?;VAL?;FUNC1?;MOD?')
+            except CommandError:
+                # A complete error prompt leaves the stream synchronized.
+                # Never retry timeouts or connection errors here.
+                pass
+            else:
+                fields = reply.split(';')
+                if len(fields) == 5:
+                    return fields
+            # Probe only once per connection on incompatible firmware.
+            self._batch = False
+        return [self.transport.query(command) for command in
+                ('FUNC1?', 'MOD?', 'VAL?', 'FUNC1?', 'MOD?')]
+
     def _read_displays(self):
-        primary = self.transport.query('FUNC1?').strip().upper()
+        before, flags, raw, after, final_flags = self._display_fields()
+        primary = before.strip().upper()
         self.current_function = primary
-        modifiers = int(self.transport.query('MOD?'))
-        values = [value.strip() for value in self.transport.query('VAL?').split(',')]
+        modifiers = int(flags)
+        values = [value.strip() for value in raw.split(',')]
         if primary not in FUNCTIONS or not 0 <= modifiers <= 127 or len(values) not in (1, 2):
             raise ValueError('Unsupported Fluke 45 display configuration')
         secondary = self.transport.query('FUNC2?').strip().upper() if len(values) == 2 else None
-        # Recheck units after fetching: changing a front-panel function mid-cycle
-        # must not silently attach the previous function's units to a new value.
-        changed = (self.transport.query('FUNC1?').strip().upper() != primary or
-                   int(self.transport.query('MOD?')) != modifiers)
+        # Changing a front-panel function mid-cycle must not silently attach
+        # the previous function's units to a new value.
+        changed = after.strip().upper() != primary or int(final_flags) != modifiers
         readings = []
         for index, function in enumerate((primary, secondary)):
             display = 'primary' if index == 0 else 'secondary'

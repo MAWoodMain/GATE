@@ -127,6 +127,16 @@ class WaveformDriverTests(unittest.TestCase):
         self.assertFalse(any(call.args[0].startswith('C2:PAVA') for call in transport.query.call_args_list))
         transport.write.assert_not_called()
 
+        scope.read()
+        self.assertEqual(sum(c.args[0].endswith(' ALL') for c in transport.query.call_args_list), 1)
+
+    def test_all_rejects_bad_units_and_wrong_channel(self):
+        for response in ('C1:PAVA PKPK,1A,RMS,****,FREQ,****', 'C2:PAVA PKPK,1V,RMS,2V,FREQ,****'):
+            scope, transport = self.fixture()
+            transport.query.side_effect = ['ON', response]
+            with self.assertRaises(ValueError):
+                scope.read()
+
     def test_experiment_channels_are_applied_and_restored(self):
         scope, transport = self.fixture()
         states = {'C1':'OFF', 'C2':'ON'}

@@ -87,10 +87,10 @@ class TTiPLP:
         return int(response)
 
     def read(self):
-        config = self._choice('CONFIG?', ('0', '1', '2'))
+        parallel = self.output_count > 1 and self._choice('CONFIG?', ('0', '1', '2')) == 1
         readings = []
         for n in range(1, self.output_count + 1):
-            if n == 2 and config == 1:
+            if n == 2 and parallel:
                 readings.extend(Reading(self._key(n, key), None, unit, 'unavailable') for key, _, unit in FIELDS)
                 continue  # Output 2 queries are invalid in parallel mode.
             voltage = self._number(f'V{n}O?', suffix='V')

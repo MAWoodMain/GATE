@@ -55,7 +55,7 @@ Each output publishes `voltage` (V), `current` (A), calculated `power` (V × A),
 `set_voltage` (V), `current_limit` (A) and `output_enabled` (0/1).
 Single-output models use those bare reading keys; multi-output models prefix
 keys and function IDs with `outputN.`. Catalog methods perform no I/O.
-`CONFIG?` is checked each cycle. In parallel mode, output 2 is unavailable:
+`CONFIG?` is checked each cycle on multi-output models. In parallel mode, output 2 is unavailable:
 its readings are null with `unavailable` quality and no invalid output-2 queries
 are issued. Output 1 reports the combined supply readback; output 3 remains
 independent. Tracking modes preserve the instrument's current configuration.

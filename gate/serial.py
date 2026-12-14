@@ -27,6 +27,9 @@ class FlukeSerial:
         if baud not in (300, 600, 1200, 2400, 4800, 9600):
             raise ValueError('Supported baud rates: 300, 600, 1200, 2400, 4800, 9600')
         self.resource = f'serial://{url.path}?baud={baud}'
+        # A compound display command with echo and two readings can exceed
+        # the normal response deadline on the slowest serial links.
+        self.display_batch = baud >= 1200
         self.timeout = timeout
         self.lock = threading.Lock()
         self.buffer = b''

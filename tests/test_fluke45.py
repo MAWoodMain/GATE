@@ -11,6 +11,9 @@ from gate.drivers.fluke45 import Fluke45, parse_value, FUNCTIONS
 from gate.engine import Engine
 from gate.serial import CommandError, FlukeSerial
 
+BATCH = 'FUNC1?;MOD?;VAL?;FUNC1?;MOD?'
+
+
 class SerialMeter:
     """A real pseudo-terminal exercises termios, echo and prompt framing."""
     def __init__(self, echo=True):
@@ -45,6 +48,8 @@ class SerialMeter:
                     self.responses['MOD?'] = '0'
                     self.responses['VAL?'] = '+1E+9' if command == 'OHMS' else '+0.17E-3'
                 response = None if command in FUNCTIONS and self.refuse_changes else self.responses.get(command, '')
+                if command == BATCH and command not in self.responses:
+                    response = ';'.join(self.responses[key] for key in command.split(';'))
                 prompt = '!>' if response is None else '?>' if command == 'BAD?' else '=>'
                 payload = ((command + '\r\n' if self.echo else '') +
                            (response + '\r\n' if response else '') + prompt + '\r\n').encode()
@@ -150,9 +155,30 @@ class FlukeTests(unittest.TestCase):
                     self.assertEqual(readings[0].unit, 'V')
                     self.assertEqual(readings[1].quality, 'disabled')
                     self.assertNotIn('FUNC2?', bench.commands)
-                    self.assertTrue(all(c in ('\x03', '*IDN?', 'FUNC1?', 'MOD?', 'VAL?') for c in bench.commands))
+                    self.assertEqual(bench.commands, ['\x03', '*IDN?', BATCH])
                 finally:
                     meter.close()
+
+    def test_incompatible_batch_falls_back_once_per_connection(self):
+        for reply in (None, 'VDC'):
+            with self.subTest(reply=reply), SerialMeter() as bench, closing(connect(bench.resource)) as meter:
+                bench.responses[BATCH] = reply
+                for _ in range(2):
+                    self.assertEqual(meter.read()[0].value, .00017)
+                self.assertEqual(bench.commands[2:], [BATCH] + ['FUNC1?', 'MOD?', 'VAL?', 'FUNC1?', 'MOD?'] * 2)
+
+    def test_batch_checks_function_and_modifiers(self):
+        with SerialMeter() as bench, closing(connect(bench.resource)) as meter:
+            for reply in ('VDC;0;+1.2E-3;ADC;0', 'VDC;0;+1.2E-3;VDC;32'):
+                bench.responses[BATCH] = reply
+                reading = meter.read()[0]
+                self.assertIsNone(reading.value)
+                self.assertEqual(reading.quality, 'mode_changed')
+
+    def test_slow_link_uses_short_commands(self):
+        with SerialMeter() as bench, closing(connect(bench.resource.replace('9600', '300'))) as meter:
+            self.assertEqual(meter.read()[0].value, .00017)
+            self.assertNotIn(BATCH, bench.commands)
 
     def test_execution_and_command_errors_do_not_desynchronize(self):
         with SerialMeter() as bench:

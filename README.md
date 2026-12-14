@@ -152,7 +152,7 @@ The GNOME menu regression can be run on GNOME 50 with `gnome-shell-test-tool --h
 
 - [Fluke 45 official user manual](https://media.fluke.com/d295e628-9a14-4bb4-9784-b10800c1cf0b_original%20file.pdf): serial framing, display function queries, modifiers, and `VAL?`.
 - [Siglent SDS1000X-E product and programming resources](https://www.siglent.com/int/products-overview/sds1000x-e/)
-- [Siglent programming guide](https://int.siglent.com/u_file/download/25_11_25/SDS1000%20Series%26SDS2000X%26SDS2000X-E_ProgrammingGuide_EN02E.pdf): `*IDN?`, `C1:PAVA? PKPK`, `C1:PAVA? RMS`, `C1:PAVA? FREQ` and C2 equivalents.
+- [Siglent programming guide](https://int.siglent.com/u_file/download/25_11_25/SDS1000%20Series%26SDS2000X%26SDS2000X-E_ProgrammingGuide_EN02E.pdf): `*IDN?`, `C1:PAVA? ALL` and C2 equivalent. GATE extracts PKPK, RMS and FREQ from one response per enabled channel (verified over USB with C1 enabled and C2 off). It falls back to individual queries if the complete reply lacks the expected fields.
 - [GNOME extension guide](https://gjs.guide/extensions/): ES module Shell extension and panel menu APIs.
 
 ## Uninstall

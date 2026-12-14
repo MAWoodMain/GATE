@@ -7,6 +7,9 @@ from gate.ranges import numeric_control, range_option
 
 _NUMBER = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?)([a-zA-Z%]*)$")
 
+SCALARS = (("PKPK", "V"), ("RMS", "V"), ("FREQ", "Hz"))
+
+
 def parse_measurement(response, parameter, unit):
     parts = [p.strip() for p in response.split(",")]
     for index, part in enumerate(parts[:-1]):
@@ -42,13 +45,14 @@ class SiglentSDS:
         self._waveform_requests = {}
         self._experiment_channels = None
         self._saved_channels = None
+        self._use_all = True
 
     def functions(self):
         labels = {"PKPK": "Peak-to-peak", "RMS": "RMS voltage", "FREQ": "Frequency"}
         return [MeasurementFunction(f"{channel}.{parameter}", f"{channel} · {labels[parameter]}",
                                     f"{channel}.{parameter}", unit, instrument_channel=channel)
                 for channel in ("C1", "C2")
-                for parameter, unit in (("PKPK", "V"), ("RMS", "V"), ("FREQ", "Hz"))]
+                for parameter, unit in SCALARS]
 
     def range_controls(self):
         # Input-referred scale; the existing probe factor is retained.
@@ -104,6 +108,26 @@ class SiglentSDS:
         if errors:
             raise RuntimeError('; '.join(errors))
 
+    def _scalars(self, channel):
+        if self._use_all:
+            response = self.transport.query(f"{channel}:PAVA? ALL")
+            # Match exact names (CRMS and RMS are distinct). Isolate each
+            # value so an unrelated **** cannot mask a malformed reading.
+            if re.match(r"^C[12]:", response, re.I) and not response.upper().startswith(channel + ":"):
+                raise ValueError("Unexpected scope channel")
+            fields = [field.strip() for field in response.rstrip(",").split(",")]
+            fields[0] = re.sub(r"^(?:C[12]:)?PAVA\s+", "", fields[0], flags=re.I)
+            names = [name.upper() for name in fields[::2]]
+            if len(fields) % 2 == 0 and all(names.count(key) == 1 for key, _ in SCALARS):
+                values = dict(zip(names, fields[1::2]))
+                return {key: parse_measurement(f"{key},{values[key]}", key, unit)
+                        for key, unit in SCALARS}
+            # Firmware with a different ALL format: use individual queries
+            # for the rest of this connection. Never retry a transport error.
+            self._use_all = False
+        return {key: parse_measurement(self.transport.query(f"{channel}:PAVA? {key}"), key, unit)
+                for key, unit in SCALARS}
+
     def read(self):
         readings = []
         # PAVA on an off channel can enable its trace. Never query it. While a
@@ -116,12 +140,12 @@ class SiglentSDS:
                 enabled = any(item['channel'] == channel for item in self._waveform_requests.values())
             else:
                 enabled = self.channel_state(channel) == 'ON'
-            for parameter, unit in (("PKPK", "V"), ("RMS", "V"), ("FREQ", "Hz")):
+            values = self._scalars(channel) if enabled and not armed else {}
+            for parameter, unit in SCALARS:
                 if not enabled or armed:
                     readings.append(Reading(f"{channel}.{parameter}", None, unit, 'disabled' if not enabled else 'unavailable'))
                     continue
-                response = self.transport.query(f"{channel}:PAVA? {parameter}")
-                value = parse_measurement(response, parameter, unit)
+                value = values[parameter]
                 readings.append(Reading(f"{channel}.{parameter}", value, unit,
                                         "ok" if value is not None else "unavailable"))
         return readings

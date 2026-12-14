@@ -113,19 +113,18 @@ class CoreTests(unittest.TestCase):
                     elif cmd.endswith(':TRA?'):
                         response=cmd[:-1]+' ON\n'
                     else:
-                        parameter=cmd.split()[-1]
-                        response=f'C1:PAVA {parameter},1.0E+00'+('Hz' if parameter=='FREQ' else 'V')+'\n'
+                        response=cmd[:2]+':PAVA PKPK,1.0E+00V,CRMS,3V,RMS,2V,FREQ,****\n'
                     midpoint=len(response)//2
                     conn.sendall(response[:midpoint].encode());conn.sendall(response[midpoint:].encode())
         thread=threading.Thread(target=respond);thread.start()
         from gate.discovery import connect
         try:
             instrument=connect('tcp://127.0.0.1:'+str(server.getsockname()[1]))
-            self.assertEqual(len(instrument.read()),6)
+            self.assertEqual([r.value for r in instrument.read()], [1., 2., None]*2)
             instrument.close()
         finally:
             server.close();thread.join(timeout=3)
-        self.assertEqual(commands,['*IDN?','C1:TRA?','C1:PAVA? PKPK','C1:PAVA? RMS','C1:PAVA? FREQ','C2:TRA?','C2:PAVA? PKPK','C2:PAVA? RMS','C2:PAVA? FREQ'])
+        self.assertEqual(commands,['*IDN?','C1:TRA?','C1:PAVA? ALL','C2:TRA?','C2:PAVA? ALL'])
 
     def test_usb_message_spans_transfers_without_newline(self):
         from unittest.mock import patch
