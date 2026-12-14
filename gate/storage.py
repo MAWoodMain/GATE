@@ -20,7 +20,7 @@ class Recorder:
         self.session = None
     def start(self, utc_ns, mono_ns, interval):
         self.session = self.db.execute("INSERT INTO sessions VALUES(NULL,?,?,?,?)",
-            (utc_ns, mono_ns, interval, "Host monotonic scheduling; sequential reads, not hardware synchronized")).lastrowid
+            (utc_ns, mono_ns, interval, "Host monotonic scheduling, device reads may overlap, no hardware synchronization")).lastrowid
         self.db.commit()
     def sample(self, tick, tick_ns, instrument, reading, start, end):
         self.db.execute("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?,?)",

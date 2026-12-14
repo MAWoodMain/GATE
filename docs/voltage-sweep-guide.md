@@ -186,7 +186,7 @@ Back in the experiment, open **Run**. Ensure **Voltage sweep** is the only selec
 
 When the run completes, open **Results**. Expect **five rows**, with commanded input voltages **8, 9, 10, 11 and 12 V**. Each row contains the averaged voltage/current readings, the input-power result and a quality field. The chart plots output voltage against the commanded input voltage. The simulated converter should keep its output near 5 V over this range; readback values need not exactly equal the commanded settings.
 
-Use **Open Full Report** or **Export CSV…** to inspect all rows outside the application. Raw samples are retained separately from the averaged point results. Instrument reads are sequential software polling, not simultaneous hardware-triggered acquisition.
+Use **Open Full Report** or **Export CSV…** to inspect all rows outside the application. Raw samples are retained separately from the averaged point results. Instrument read windows may overlap. Sampling uses software timing without a shared hardware trigger.
 
 ![Completed simulated sweep with the output-voltage chart](images/voltage-sweep/16-results.png)
 

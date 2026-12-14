@@ -125,7 +125,7 @@ Scalar temperature drivers provide normal `Reading` values and advertise `measur
 Waveform drivers advertise `capture.waveform`, a `waveform_capabilities` map keyed by channel (`unit`, `phases`, `max_points`, `configurable_window`, `verification`), and three bounded methods:
 
 - `begin_waveform(request)` returns a token. Transition requests must arm the recorder before returning, without fabricating a post-event trace.
-- `poll_waveform(token)` returns a calibrated `gate.waveforms.Waveform` or None while acquisition is pending. Drivers must bound I/O; the service remains a sequential acquisition owner, so a slow transaction can delay commands/polling.
+- `poll_waveform(token)` returns a calibrated `gate.waveforms.Waveform` or None while acquisition is pending. Drivers must bound I/O; the owner waits for the complete scalar batch and runs waveform operations serially, so a slow transaction can delay commands or polling.
 - `cancel_waveform(token)` releases/cancels pending acquisition. Multiple captures on one recorder must be coordinated by the driver.
 
 The coupled demo implements temperatures, settled ripple and triggered protection traces. Its waveforms are synthetic and clearly labelled.

@@ -7,7 +7,7 @@ CLI ─────────────────┘                      
                                              └─ SQLite WAL ─ CSV
 ```
 
-The service owns instrument connections and serializes commands with reads on one acquisition thread. The main GLib loop only handles IPC and snapshots; the GTK and Shell clients fetch state asynchronously. The bounded command queue prevents unbounded control backlog. Transports have bounded response sizes and transaction timeouts. A timeout closes the connection to prevent a delayed response being mistaken for the next query.
+The acquisition thread owns connections and serializes commands with whole read cycles. It delegates independent built-in reads to a pool of at most eight workers. The main GLib loop only handles IPC and snapshots; the GTK and Shell clients fetch state asynchronously. The bounded command queue prevents unbounded control backlog. Transports have bounded response sizes and transaction timeouts. A timeout closes the connection to prevent a delayed response being mistaken for the next query.
 
 ## Plugin contract
 
@@ -77,7 +77,9 @@ SQLite commits once per cycle and uses WAL so exports can read completed cycles 
 
 ## Scaling and limits
 
-The registry is intended to support hundreds of models without dependencies between drivers. Simultaneously polling hundreds of instruments is a different performance problem: this initial scheduler reads devices sequentially, and must not be presented as guaranteeing a fixed rate at that scale. Future workers should serialize per instrument/transport, run different instruments concurrently, and retain acquisition windows on the shared host clock. Tests must cover disconnects and overload before that change.
+The owner applies due sweep steps before dispatching reads. At most one read per transport is in flight. The owner joins the batch before running external plugins and simulations serially, updating SQLite, advancing experiments, publishing cards in connection order, or processing further commands. A failed read produces an error sample and removes that device. Shutdown waits for workers before closing connections.
+
+The requested interval is measured between cycle starts. Overruns resume after queued commands without a catch-up burst or another interval of sleep. A slow device can still delay the whole batch. Successful manual configuration and connection changes trigger an early refresh outside recordings, sweeps and active experiments.
 
 Seen TMC endpoints, manually added serial/TCP endpoints, last-known instrument names/categories, and the sampling interval persist in the user configuration; the top-bar function list is saved per instrument, including an empty selection. Explicitly saved measurement functions are restored after hardware identification. Output states, setpoints, sweeps and arbitrary raw commands are never replayed. Polling defaults to one second; disconnected devices require an explicit reconnect during a run, and there is no LAN subnet probing. Enabled endpoints reconnect at service startup; deliberate disconnects remain disabled. A scope driver's scalar values are not waveform captures. SDS1202X-E USB scalar communication has been verified on firmware 1.3.26. Accuracy comparison, extension-in-Shell behavior, multi-hour endurance, and Ubuntu package installation still need validation.
 

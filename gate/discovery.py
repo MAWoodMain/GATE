@@ -14,8 +14,11 @@ from gate.drivers.tti_plp import TTiPLP
 from gate.hantek_usb import HantekUSB, resources as hantek_resources
 from gate.drivers.hantek365 import Hantek365
 
+BUILTIN_DRIVERS = (SiglentSDS, Fluke45, Hantek365, Keysight344xxA, RidenRD6006, TTiPLP, AOIPSN8310, AOIPPJ6301)
+
+
 def driver_types():
-    drivers = [SiglentSDS, Fluke45, Hantek365, Keysight344xxA, RidenRD6006, TTiPLP, AOIPSN8310, AOIPPJ6301]
+    drivers = list(BUILTIN_DRIVERS)
     for entry in entry_points(group="gate.drivers"):
         cls = entry.load()
         if cls not in drivers:

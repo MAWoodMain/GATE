@@ -54,7 +54,7 @@ The UI previews the first 20 result rows; the report and CSV include them all. *
 
 One experiment runs at a time on the acquisition owner. It remains active if the window closes. It disables the load and supply on completion, cancellation, acquisition failure and graceful service shutdown. Both output disables are attempted even if one fails; failures are surfaced in the run status. It does not restore previous enabled states. Driver output-disable methods must verify their result. Software cannot guarantee output disable after power loss, process termination or loss of communications. Interrupted runs are shown as interrupted after restart and never resume automatically.
 
-Acquisition continues during settling, without blocking sleeps on the acquisition owner. A run records settled samples, not the intermediate settling readings. Read windows use one host monotonic timebase; instrument readings remain sequential, not hardware-synchronised. Configuration/function/output changes are rejected during a run; disconnecting or changing connections first cancels it. Saved experiment definitions can change without changing a running definition snapshot.
+Acquisition continues during settling, without blocking sleeps on the acquisition owner. A run records settled samples, not the intermediate settling readings. Read windows use one host monotonic timebase; independent instrument reads may overlap without hardware synchronisation. Configuration/function/output changes are rejected during a run; disconnecting or changing connections first cancels it. Saved experiment definitions can change without changing a running definition snapshot.
 
 ## Create a definition
 

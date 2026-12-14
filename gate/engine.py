@@ -7,6 +7,7 @@ import queue
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from gate import discovery
@@ -774,37 +775,79 @@ class Engine:
         return [MeasurementFunction(reading.channel, reading.channel, reading.channel, reading.unit)
                 for reading in readings]
 
-    def cycle(self):
+    @staticmethod
+    def _read(instrument):
+        start = time.monotonic_ns()
+        try:
+            readings = instrument.read()
+            error = ""
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            readings = [Reading("connection", None, "", "error")]
+        return dict(readings=readings, error=error, start_ns=start, end_ns=time.monotonic_ns())
+
+    def _acquire(self, pool):
+        # Make all due changes before starting any measurements. The owner
+        # alone touches sweeps, SQLite, command state and the connection map.
+        batches = {}
+        for key, sweep in list(self.sweeps.items()):
+            if time.monotonic() < sweep["due"]:
+                continue
+            start = time.monotonic_ns()
+            value = sweep["value"] + sweep["step"]
+            value = min(value, sweep["stop"]) if sweep["step"] > 0 else max(value, sweep["stop"])
+            try:
+                self.instruments[key].set_voltage(value)
+            except Exception as exc:
+                batches[key] = dict(readings=[Reading("connection", None, "", "error")],
+                                    error=str(exc) or type(exc).__name__, start_ns=start, end_ns=time.monotonic_ns())
+                continue
+            sweep["value"] = value
+            sweep["due"] = time.monotonic() + sweep["dwell"]
+            if value == sweep["stop"]:
+                del self.sweeps[key]
+            if self.recorder:
+                self.recorder.event(time.monotonic_ns()-self.origin, key, f"sweep set_voltage: {value}")
+
+        # External plugins retain thread affinity. Simulators can share a
+        # circuit model. Only distinct built-in transports may overlap.
+        pending = {}
+        transports = set()
+        if pool is not None and len(self.instruments) > 1:
+            for key, instrument in self.instruments.items():
+                if key in batches or type(instrument) not in discovery.BUILTIN_DRIVERS:
+                    continue
+                transport = getattr(instrument, "transport", getattr(instrument, "_transport", None))
+                if transport is None:
+                    continue
+                identity = id(transport)
+                if identity not in transports:
+                    transports.add(identity)
+                    pending[key] = pool.submit(self._read, instrument)
+        for key, future in pending.items():
+            batches[key] = future.result()
+        for key, instrument in self.instruments.items():
+            if key not in batches:
+                batches[key] = self._read(instrument)
+        return batches
+
+    def cycle(self, pool=None):
         cycle_ns = time.monotonic_ns()
         tick_ns = cycle_ns - self.origin
         cards = []
-        batches = {}
+        batches = self._acquire(pool)
         for key, instrument in list(self.instruments.items()):
-            start = time.monotonic_ns() - self.origin
-            error = ""
-            try:
-                sweep = self.sweeps.get(key)
-                if sweep and time.monotonic() >= sweep["due"]:
-                    value = sweep["value"] + sweep["step"]
-                    value = min(value, sweep["stop"]) if sweep["step"] > 0 else max(value, sweep["stop"])
-                    instrument.set_voltage(value)
-                    sweep["value"] = value
-                    sweep["due"] = time.monotonic() + sweep["dwell"]
-                    if value == sweep["stop"]:
-                        del self.sweeps[key]
-                    if self.recorder:
-                        self.recorder.event(time.monotonic_ns()-self.origin, key, f"sweep set_voltage: {value}")
-                readings = instrument.read()
-            except Exception as exc:
-                error = str(exc)
+            batch = batches[key]
+            readings, error = batch['readings'], batch['error']
+            start, end = batch['start_ns'] - self.origin, batch['end_ns'] - self.origin
+            if error:
                 self._status(f"{instrument.name}: {error}")
-                readings = [Reading("connection", None, "", "error")]
-            end = time.monotonic_ns() - self.origin
-            batches[key] = dict(readings=readings, error=error, start_ns=start+self.origin, end_ns=end+self.origin)
             if self.recorder:
                 for reading in readings:
                     self.recorder.sample(self.tick, tick_ns, key, reading, start, end)
             profile = self.instrument_profiles.get(key, {})
+            functions = list(self.functions(instrument, readings))
+            ranges = range_catalog(instrument)
             cards.append(dict(id=key, name=profile.get('name') or instrument.name, custom_name=profile.get('name', ''),
                               resource=self.active_resources.get(key, key), instrument_id=key,
                               device_type=profile.get('type'), serial=profile.get('serial'),
@@ -817,14 +860,14 @@ class Engine:
                               output_configuration=output_catalog(instrument),
                               output_settings=copy.deepcopy(getattr(instrument, 'output_settings', {})),
                               source_controls=copy.deepcopy(getattr(instrument, 'source_controls', {})),
-                              range_controls=range_catalog(instrument),
-                              channels=channel_catalog(instrument, self.functions(instrument, readings)),
+                              range_controls=ranges,
+                              channels=channel_catalog(instrument, functions),
                               current_functions=current_functions(instrument),
-                              range_unavailable_reason=(getattr(instrument, 'range_unavailable_reason', '') if not range_catalog(instrument) else ''),
+                              range_unavailable_reason=(getattr(instrument, 'range_unavailable_reason', '') if not ranges else ''),
                               waveform_capabilities=copy.deepcopy(getattr(instrument, 'waveform_capabilities', {})),
                               experiment_channels=copy.deepcopy(getattr(instrument, 'experiment_channels', {})),
                               error=error, sweep=key in self.sweeps,
-                              functions=[asdict(function) for function in self.functions(instrument, readings)],
+                              functions=[asdict(function) for function in functions],
                               current_function=getattr(instrument, "current_function", None),
                               read_duration_ms=(end-start)/1e6))
             if error:
@@ -838,39 +881,47 @@ class Engine:
             self.advance_sequence()
         if self.recorder:
             self.recorder.flush()
+        duration = time.monotonic_ns() - cycle_ns
         with self.lock:
-            self.state.update(instruments=cards, tick=self.tick, elapsed_s=tick_ns/1e9,
+            self.state.update(cycle_duration_ms=duration/1e6, overrun=duration > self.interval*1e9,
+                              instruments=cards, tick=self.tick, elapsed_s=tick_ns/1e9,
                               updated_utc_ns=time.time_ns())
         self.tick += 1
 
     def run(self):
         deadline = time.monotonic()
+        pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gate-read")
         try:
             while not self.stop_event.is_set():
                 self.wake_event.clear()
-                previous_interval = self.interval
+                refresh = False
                 for _ in range(100):
                     try:
                         action, args = self.commands.get_nowait()
                     except queue.Empty:
                         break
-                    self.execute(action, args)
-                if self.interval != previous_interval:
-                    deadline = time.monotonic() + self.interval
+                    result = self.execute(action, args)
+                    if result['state'] == 'succeeded' and action in (
+                            'settings', 'connect', 'scan', 'configure_output', 'source', 'output',
+                            'static', 'select_range', 'select_function', 'instrument_settings', 'copy_settings'):
+                        refresh = True
+                # Don't make a manual change wait a long polling interval for
+                # readback. Never insert extra ticks into a recording or run.
+                if refresh and not self.recorder and not self.sweeps and not (
+                        self.experiment_run and self.experiment_run.active):
+                    deadline = time.monotonic()
                 now = time.monotonic()
                 if now >= deadline:
-                    self.cycle()
-                    deadline += self.interval
-                    now = time.monotonic()
-                    if deadline < now:
-                        with self.lock:
-                            self.state["overrun"] = True
-                        deadline = now + self.interval
+                    self.cycle(pool)
+                    # Start-to-start scheduling. An overrun is already late:
+                    # drain commands, then sample without an extra idle period.
+                    deadline = max(now + self.interval, time.monotonic())
                 # Commands wake the owner independently of the sample schedule.
                 self.wake_event.wait(max(0, deadline-time.monotonic()))
         except Exception as exc:
             self._status(f"Acquisition stopped: {exc}")
         finally:
+            pool.shutdown(wait=True)
             if self.experiment_sequence and self.experiment_sequence['state'] == 'running':
                 self.stop_sequence('cancelled', 'Service stopped')
             if self.experiment_run and self.experiment_run.active:

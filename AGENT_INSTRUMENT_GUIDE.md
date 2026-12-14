@@ -337,7 +337,7 @@ A reading is `{channel,value,unit,quality}`. Trust the reported unit; do not ass
 
 Use a numeric value only when `quality == 'ok'` and `value` is not null. Other qualities include `unavailable`, `disabled`, `overload`, `underload`, `mode_changed`, `error`, `not_ready`, `out_of_range`, `relative` and `unsupported_configuration`. This is not an exhaustive enum: retain the driver's quality flag. In particular, scope frequency may be unavailable without a usable signal, and open resistance inputs may report overload. Neither means zero. A Hantek relative reading can retain a numeric value; it must not be consumed as an absolute measurement. Waveform quality is separate and can report clipping.
 
-`updated_utc_ns` describes the cached state's freshness. Every logging cycle has a shared tick; each device has its own acquisition duration. During a slow instrument operation the cached state may temporarily become old. HTTP inspection reads cached state; it does not race direct I/O against acquisition. Commands and reads run on one acquisition owner. Queued commands wake that owner independently of the sampling interval, although an in-progress instrument transaction must finish first.
+`updated_utc_ns` describes the cached state's freshness. Every logging cycle has a shared tick; each device has its own acquisition duration. During a slow instrument operation the cached state may temporarily become old. HTTP inspection reads cached state; it does not race direct I/O against acquisition. Independent built-in instruments can read concurrently. The owner processes commands between complete batches. Queued commands wake it during idle time. After the first tick, inspect `cycle_duration_ms` for the latest cycle (including recording and experiment work), `overrun` for whether it exceeded `interval_s`, and each instrument’s `read_duration_ms` for its own read time. An overrun clears on the next on-time cycle.
 
 ## Record measurements on one timebase
 
@@ -351,7 +351,7 @@ api.command('stop_recording')
 
 All connected instruments join the same recording, including output-device settings, enable state and readback when supported. Typed function changes, raw operations and sweep steps are timestamped events. Failed function changes are reported to the caller and do not count as successful changes.
 
-SQLite stores `sessions`, `samples`, and `events`. Each session maps a monotonic origin to UTC; samples contain a shared `tick_ns` plus per-instrument batch `read_start_ns` and `read_end_ns`. Channels in a batch are queried sequentially. This is host time alignment, **not hardware-synchronized sampling**. Changing acquisition interval while recording is rejected so the session's declared interval remains valid.
+SQLite stores `sessions`, `samples`, and `events`. Each session maps a monotonic origin to UTC; samples contain a shared `tick_ns` plus per-instrument batch `read_start_ns` and `read_end_ns`. Channels in one instrument batch can share a combined response or use sequential queries. This is host time alignment, **not hardware-synchronized sampling**. Changing acquisition interval while recording is rejected so the session's declared interval remains valid.
 
 Export locally after stopping:
 
