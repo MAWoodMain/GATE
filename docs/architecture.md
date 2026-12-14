@@ -9,6 +9,8 @@ CLI ─────────────────┘                      
 
 The acquisition thread owns connections and serializes commands with whole read cycles. It delegates independent built-in reads to a pool of at most eight workers. The main GLib loop only handles IPC and snapshots; the GTK and Shell clients fetch state asynchronously. The bounded command queue prevents unbounded control backlog. Transports have bounded response sizes and transaction timeouts. A timeout closes the connection to prevent a delayed response being mistaken for the next query.
 
+The service coalesces completed commands and cycles into a payload-free D-Bus `Changed` signal over 100 ms. The top bar then requests `Monitor`, which omits experiment definitions, run history and command results. The complete `Snapshot` method remains available. A watchdog poll handles offline detection and older services.
+
 ## Plugin contract
 
 Drivers can be installed in the same Python environment via the `gate.drivers` entry point group. No central model switch needs to grow as the catalog expands.

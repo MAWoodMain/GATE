@@ -335,7 +335,7 @@ export async function run() {
     complete();
 
     // Experiment running locks controls and shows info banner.
-    snapshot.experiment_run = {active: true, state: 'running'};
+    snapshot.experiment_run = {state: 'running'};
     extension._render(snapshot);
     check(!smuDevice.functions.get('source.current').item.sensitive, 'Controls stayed enabled during active experiment');
     check(!extension._scanBtn.reactive, 'Scan button stayed enabled during active experiment');

@@ -712,8 +712,17 @@ export default class GateExtension extends Extension {
         Main.panel.addToStatusArea(this.uuid, this._button);
         this._cancellable = new Gio.Cancellable();
         this._pending = false;
+        this._monitor = false;
+        this._lastRefresh = 0;
+        this._changedId = Gio.DBus.session.signal_subscribe(
+            BUS, BUS, 'Changed', PATH, null, Gio.DBusSignalFlags.NONE, () => {
+                this._monitor = true;
+                this._refresh();
+            });
+        // Keep polling as a watchdog and for older services without signals.
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
-            this._refresh();
+            if (GLib.get_monotonic_time() - this._lastRefresh >= 900000)
+                this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
         this._refresh();
@@ -903,7 +912,7 @@ export default class GateExtension extends Extension {
         }
 
         const stale = Date.now() - state.updated_utc_ns / 1e6 > Math.max(5000, (state.interval_s ?? 1) * 2000);
-        const experimentActive = Boolean(state.experiment_run?.active || state.experiment_sequence?.state === 'running');
+        const experimentActive = Boolean(state.experiment_run?.active || state.experiment_run?.state === 'running' || state.experiment_sequence?.state === 'running');
 
         const instruments = this._allInstruments(state).sort((a, b) =>
             Number(Boolean(a.offline)) - Number(Boolean(b.offline)) ||
@@ -1764,10 +1773,14 @@ export default class GateExtension extends Extension {
     }
 
     _refresh() {
-        if (this._pending) return;
+        if (this._pending) {
+            this._refreshAgain = true;
+            return;
+        }
+        this._refreshAgain = false;
         this._pending = true;
         const cancellable = this._cancellable;
-        Gio.DBus.session.call(BUS, PATH, BUS, 'Snapshot', null,
+        Gio.DBus.session.call(BUS, PATH, BUS, this._monitor ? 'Monitor' : 'Snapshot', null,
             new GLib.VariantType('(s)'), Gio.DBusCallFlags.NO_AUTO_START,
             1500, cancellable, (connection, result) => {
                 // A cancelled request from an earlier enable() must not mutate
@@ -1777,13 +1790,18 @@ export default class GateExtension extends Extension {
                 if (!this._button) return;
                 try {
                     this._render(JSON.parse(connection.call_finish(result).deepUnpack()[0]));
+                    this._lastRefresh = GLib.get_monotonic_time();
                 } catch (error) {
+                    this._monitor = false;
                     this._offline();
                 }
+                if (this._refreshAgain) this._refresh();
             });
     }
 
     disable() {
+        if (this._changedId) Gio.DBus.session.signal_unsubscribe(this._changedId);
+        this._changedId = null;
         if (this._timer) GLib.source_remove(this._timer);
         this._timer = null;
         this._cancellable?.cancel();

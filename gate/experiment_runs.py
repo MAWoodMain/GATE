@@ -279,7 +279,7 @@ class ExperimentRun(ExperimentPlan):
             started_utc_ns=time.time_ns(), finished_utc_ns=None, points=[], summary=[], metrics=self.metrics,
             presentation=self.plots(), table=self.spec['table'], notes=self.spec.get('notes', []), completed_points=0,
             total_points=len(self.steps), interval_s=interval,
-            timing='Host monotonic time; sequential instrument read windows, not simultaneous sampling')
+            timing='Host monotonic time, instrument read windows may overlap without hardware synchronization')
         self.directory = Path(directory)/self.metadata['id']
         self.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
         self.metadata.update(path=str(self.directory/'run.sqlite'), report=str(self.directory/'report.html'),

@@ -62,6 +62,7 @@ class Engine:
         self.state = dict(secondary_measurements_version=1, experiment_spec_version=1, experiment_sequence=None, experiment_sequence_version=1, experiment_run=None, experiment_runs=copy.deepcopy(self.experiment_history), experiment_execution_version=1, experiments=copy.deepcopy(self.experiments), instruments=[], recording=False, log_path="", tick=0,
                           interval_s=self.interval, configured_resources=sorted(self.saved_resources), saved_devices=copy.deepcopy(self.saved_devices), instrument_profiles=copy.deepcopy(self.instrument_profiles), connections=copy.deepcopy(self.connections), controls={}, commands={}, status="Ready", inventory=discovery.usb_inventory(), demo=False)
         self.thread = None
+        self.on_change = None
     def submit(self, action, **args):
         request = args.get("request")
         with self.lock:
@@ -97,6 +98,8 @@ class Engine:
             with self.command_finished:
                 self.state["commands"][request] = result
                 self.command_finished.notify_all()
+        if self.on_change:
+            self.on_change()
         return result
 
     def command_status(self, request, timeout=0):
@@ -113,6 +116,18 @@ class Engine:
         with self.lock:
             state = {key: self.state[key] for key in fields if key in self.state} if fields else self.state
             return copy.deepcopy(state)
+
+    def monitor_snapshot(self):
+        """Shell state without run history, definitions or command payloads."""
+        with self.lock:
+            state = {name: self.state.get(name) for name in (
+                'instruments', 'instrument_profiles', 'recording', 'status', 'interval_s', 'updated_utc_ns')}
+            state['commands'] = {key: dict(state=value['state'], error=value.get('error'))
+                                 for key, value in self.state['commands'].items()}
+            state['experiment_run'] = dict(state=(self.state['experiment_run'] or {}).get('state'))
+            state['experiment_sequence'] = dict(state=(self.state['experiment_sequence'] or {}).get('state'))
+            return copy.deepcopy(state)
+
     def _status(self, message):
         with self.lock:
             self.state["status"] = message
@@ -887,6 +902,8 @@ class Engine:
                               instruments=cards, tick=self.tick, elapsed_s=tick_ns/1e9,
                               updated_utc_ns=time.time_ns())
         self.tick += 1
+        if self.on_change:
+            self.on_change()
 
     def run(self):
         deadline = time.monotonic()

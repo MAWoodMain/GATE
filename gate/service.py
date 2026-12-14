@@ -1,5 +1,6 @@
 import json
 import signal
+import threading
 import os
 from pathlib import Path
 from gi.repository import Gio, GLib
@@ -8,6 +9,8 @@ from gate.engine import Engine
 BUS = "io.github.MAWoodMain.GATE"
 PATH = "/io/github/MAWoodMain/GATE"
 XML = f"""<node><interface name="{BUS}">
+<signal name="Changed"/>
+<method name="Monitor"><arg type="s" direction="out"/></method>
 <method name="Snapshot"><arg type="s" direction="out"/></method>
 <method name="Command"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 </interface></node>"""
@@ -34,6 +37,8 @@ def serve(demo=False, interval=None, control_port=8765, allow_raw=False, ephemer
         try:
             if name == "Snapshot":
                 answer = engine.snapshot()
+            elif name == "Monitor":
+                answer = engine.monitor_snapshot()
             else:
                 request = json.loads(params.unpack()[0])
                 action = request.pop("action")
@@ -43,6 +48,18 @@ def serve(demo=False, interval=None, control_port=8765, allow_raw=False, ephemer
         except Exception as exc:
             invocation.return_dbus_error(BUS + ".Error", str(exc))
     registration = connection.register_object(PATH, Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], method, None, None)
+    # Queue one payload-free invalidation per burst. Only the acquisition
+    # owner schedules it and only the GLib main loop emits it.
+    pending = threading.Event()
+    def changed():
+        pending.clear()
+        connection.emit_signal(None, PATH, BUS, "Changed", None)
+        return GLib.SOURCE_REMOVE
+    def notify():
+        if not pending.is_set():
+            pending.set()
+            GLib.timeout_add(100, changed)
+    engine.on_change = notify
     control = None
     if control_port is not None:
         from gate.control import ControlServer
