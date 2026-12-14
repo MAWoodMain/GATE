@@ -29,6 +29,7 @@ def verify(archive):
             'usr/share/doc/gate-ate/docs/keysight344xxa.md',
             'usr/share/applications/io.github.MAWoodMain.GATE.desktop',
             'usr/share/gnome-shell/extensions/gate@mawoodmain.github.io/extension.js',
+            'usr/share/gnome-shell/extensions/gate@mawoodmain.github.io/stylesheet.css',
             'usr/share/doc/gate-ate/AGENT_INSTRUMENT_GUIDE.md','usr/share/doc/gate-ate/INSTALL.md'}
         assert required<=names,required-names
         assert not any('__pycache__' in name or name.endswith('.pyc') or '/.git/' in name for name in names)
