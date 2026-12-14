@@ -38,6 +38,51 @@ try:
             dialogs.append(editor)
             editor.response(Gtk.ResponseType.ACCEPT)
             assert editor.error.get_visible() and not editor.saving
+            # Starter cards build real, service-compatible definitions.
+            editor.starters['capture'].emit('clicked')
+            assert len(editor.definition()['connections']) == 2
+            editor.tabs.set_current_page(2)
+            assert len(editor.board.pairs) == 2
+            editor.wires[0]['remove'].emit('clicked')
+            assert len(editor.board.pairs) == 1
+            editor.tabs.set_current_page(4)
+            assert not editor.save_button.get_sensitive()
+            editor.review_content.get_first_child().get_last_child().emit('clicked')
+            assert editor.tabs.get_current_page() == 2
+            first = editor.board.ports['meter.positive']
+            second = editor.board.ports['dut.signal']
+            first.emit('clicked')
+            first.emit('clicked')
+            assert not editor.board.anchor
+            first.emit('clicked')
+            second.emit('clicked')
+            assert len(editor.wires) == 2 and len(editor.board.pairs) == 2
+            second.emit('clicked')
+            first.emit('clicked')
+            assert len(editor.wires) == 2, 'Reverse duplicate connection added'
+            editor.wires[1]['to'].set_active_id('dut.ground')
+            assert editor.board.pairs[1][1] == 'dut.ground'
+            editor.wires[1]['to'].set_active_id('dut.signal')
+            editor.tabs.set_current_page(3)
+            editor.template_buttons['efficiency'].emit('clicked')
+            assert editor.error.get_visible() and len(editor.tests) == 1
+            editor.template_buttons['capture'].emit('clicked')
+            assert len(editor.tests) == 2 and len(editor.definition()['tests']) == 2
+            capture = editor.tests[0]
+            for _ in range(2):
+                dialog = editor.open_builder(capture)
+                dialogs.append(dialog)
+                dialog.response(Gtk.ResponseType.CLOSE)
+                assert not capture['builder'].get_parent()
+            editor.tabs.set_current_page(4)
+            assert editor.save_button.get_sensitive() and editor.save_button.get_visible()
+            editor.load_example('blank')
+            editor.tabs.set_current_page(1)
+            editor.presets['supply'].emit('clicked')
+            editor.presets['supply'].emit('clicked')
+            assert [r['key'].get_text() for r in editor.roles] == ['supply', 'supply_2']
+            editor.load_example('blank')
+            editor.tabs.set_current_page(0)
             editor.name.set_text('Simple supply test')
             editor.description.set_text('Exercise a supply and DUT')
             editor.dut_name.set_text('DUT')
@@ -76,11 +121,11 @@ try:
             builder = editor.tests[0]['builder']
             builder.forms['Testing'].children['label'][1].entry.set_text('Efficiency built in GUI')
             extra = editor.add_role()
-            extra['box'].get_first_child().emit('clicked')
+            extra['remove'].emit('clicked')
             extra = editor.add_test('Temporary', 'Temporary procedure')
-            extra['box'].get_first_child().emit('clicked')
+            extra['remove'].emit('clicked')
             wire = editor.add_wire()
-            wire['box'].get_first_child().emit('clicked')
+            wire['remove'].emit('clicked')
             window.online = False
             editor.response(Gtk.ResponseType.ACCEPT)
             assert 'background service' in editor.error.get_text()
@@ -98,7 +143,9 @@ try:
             assert editor.error.get_text() == 'Fixture save failure'
             assert editor.save_button.get_sensitive()
             window.command = command
-            editor.response(Gtk.ResponseType.ACCEPT)
+            editor.tabs.set_current_page(4)
+            assert editor.save_button.get_sensitive()
+            editor.save_button.emit('clicked')
             assert editor.saving
             GLib.timeout_add(100, saved)
         except Exception as exc:

@@ -6,9 +6,10 @@ import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk
 from gate.experiments import BUCK_CONVERTER, validate_definition
-from gate.procedures import PROCEDURES, test_spec, load_template
+from gate.procedures import test_spec, load_template
 from gate.test_builder import TestBuilder
-from gate.desktop import step_buttons
+from gate.desktop import column, illustration, inset, short_label, step_buttons
+from gate.experiment_diagram import WiringBoard, COLORS, starter_image, test_symbol
 
 CAPABILITIES = {
     'measure.temperature': 'Temperature measurements',
@@ -18,6 +19,15 @@ CAPABILITIES = {
     'sink.dc_current': 'DC current load',
     'measure.dc_voltage': 'DC voltage measurement',
     'measure.dc_current': 'DC current measurement',
+}
+
+
+PRESETS = {
+    'meter': ('Meter', 'multimeter', ['measure.scalar'], ['positive', 'negative'], False),
+    'supply': ('DC supply', 'power_supply', ['source.dc_voltage', 'measure.dc_voltage', 'measure.dc_current'], ['positive', 'negative'], False),
+    'load': ('DC load', 'other', ['sink.dc_current', 'measure.dc_voltage', 'measure.dc_current'], ['positive', 'negative'], False),
+    'scope': ('Scope', 'oscilloscope', ['capture.waveform'], [], True),
+    'thermal': ('Probe', 'multimeter', ['measure.temperature'], [], True),
 }
 
 
@@ -39,62 +49,187 @@ def terminals(text, optional=False):
 
 class ExperimentEditor(Gtk.Dialog):
     def __init__(self, owner):
-        super().__init__(title='New Experiment', transient_for=owner, modal=True,
-                         default_width=740, default_height=720, use_header_bar=True)
+        super().__init__(title='New experiment', transient_for=owner, modal=True,
+                         default_width=960, default_height=740, use_header_bar=True)
         self.add_css_class('gate-dialog')
+        self.add_css_class('creator')
         self.owner = owner
-        self.saving = False
+        self.saving = self.refreshing = False
         self.identity = 'experiment_' + uuid.uuid4().hex
         self.roles, self.wires, self.tests = [], [], []
+        self.board = None
         self.add_button('Cancel', Gtk.ResponseType.CANCEL)
-        self.save_button = self.add_button('Create', Gtk.ResponseType.ACCEPT)
+        self.save_button = owner.button('Create experiment', lambda: self.response(Gtk.ResponseType.ACCEPT))
         self.save_button.add_css_class('suggested-action')
+        self.save_button.set_visible(False)
         self.connect('response', self.respond)
         self.connect('close-request', lambda *_: self.saving)
         root = self.get_content_area()
-        root.set_spacing(12)
-        for setter in (root.set_margin_top, root.set_margin_bottom, root.set_margin_start, root.set_margin_end):
-            setter(20)
-        self.tabs = Gtk.Notebook(vexpand=True)
+        inset(root, 12, 24)
+        self.tabs = Gtk.Notebook(vexpand=True, scrollable=True)
         root.append(self.tabs)
-        self.general = self.page('Overview')
-        self.name = self.field(self.general, 'Experiment name', 'e.g. Converter characterisation')
-        self.description = self.field(self.general, 'Purpose', 'What will this arrangement be used to test?')
-        self.dut_name = self.field(self.general, 'Device under test', 'e.g. Buck converter')
-        self.dut_terminals = self.field(self.general, 'DUT terminals', 'e.g. Input positive, Input negative, Output positive, Output negative')
-        self.general.append(owner.label('Separate terminal names with commas. Use the same names when describing the wiring.', 'dim-label'))
-        self.general.append(owner.button('Use Buck Converter Example', self.load_example))
-        self.equipment = self.page('Equipment')
-        self.equipment.append(owner.label('Define roles by function. Actual instruments can be chosen later.', 'dim-label'))
-        self.role_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self.general = self.page('Setup', 'What are you testing?', 'Start from scratch or customise a wired example.')
+        self.starters = {}
+        choices = Gtk.Box(spacing=12, homogeneous=True)
+        self.general.append(choices)
+        for kind, title, detail in [('blank', 'Blank setup', 'Choose your own equipment'),
+                                    ('capture', 'Meter capture', '1 meter  ·  2 wires  ·  1 test'),
+                                    ('converter', 'Buck converter', 'Supply & load  ·  2 sweeps')]:
+            card = column(spacing=6)
+            card.append(starter_image(kind))
+            card.append(owner.label(title, 'section-title'))
+            card.append(owner.label(detail, 'gate-caption'))
+            button = Gtk.Button(child=card, css_classes=['starter'])
+            button.update_property([Gtk.AccessibleProperty.LABEL], [title])
+            button.connect('clicked', lambda _, key=kind: self.choose_starter(key))
+            choices.append(button)
+            self.starters[kind] = button
+        self.mark_starter('blank')
+        setup = column(spacing=12, css_classes=['gate-surface', 'form-card'])
+        self.general.append(setup)
+        self.name = self.field(setup, 'Experiment name', 'e.g. Sensor output stability')
+        self.description = self.field(setup, 'Purpose', 'What do you want to find out?')
+        line = Gtk.Box(spacing=16, homogeneous=True)
+        setup.append(line)
+        left, right = column(spacing=8), column(spacing=8)
+        line.append(left)
+        line.append(right)
+        self.dut_name = self.field(left, 'Device under test', 'e.g. Sensor board')
+        self.dut_terminals = self.field(right, 'Terminals on the device', 'e.g. Signal, Ground')
+        right.append(owner.label('Separate terminal names with commas.', 'gate-caption'))
+
+        self.equipment = self.page('Equipment', 'Build your bench',
+            'Add a role for each instrument. Choose the actual hardware when you run the experiment.')
+        shelf = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, min_children_per_line=2,
+                            max_children_per_line=5, homogeneous=True, column_spacing=6, row_spacing=6)
+        self.equipment.append(shelf)
+        self.presets = {}
+        for key, (title, art, *_) in PRESETS.items():
+            tile = column(spacing=8, halign=Gtk.Align.CENTER)
+            tile.append(Gtk.Image(paintable=illustration(art), pixel_size=38))
+            tile.append(Gtk.Label(label='+ ' + title))
+            button = Gtk.Button(child=tile, css_classes=['starter'])
+            button.connect('clicked', lambda _, key=key: self.add_preset(key))
+            button.update_property([Gtk.AccessibleProperty.LABEL], ['Add ' + title])
+            self.presets[key] = button
+            shelf.append(button)
+        self.role_box = column(spacing=10)
         self.equipment.append(self.role_box)
-        self.equipment.append(owner.button('Add Equipment Role', self.add_role))
-        self.wiring = self.page('Wiring')
-        self.wiring.append(owner.label('Choose the two terminals joined by each wire. Every declared terminal must be connected.', 'dim-label'))
-        self.wire_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.equipment.append(owner.button('Add custom role', self.add_role))
+        self.wiring = self.page('Wiring', 'Connect the terminals',
+            'Select two terminals to draw a wire. Select a connected terminal again to add another wire.')
+        self.diagram = column()
+        self.wiring.append(self.diagram)
+        bar = Gtk.Box(spacing=8)
+        self.wiring.append(bar)
+        title = owner.label('Connections', 'section-title')
+        title.set_hexpand(True)
+        bar.append(title)
+        bar.append(owner.button('Add with pickers', self.add_wire))
+        self.wire_box = column(spacing=6)
         self.wiring.append(self.wire_box)
-        self.wiring.append(owner.button('Add Connection', self.add_wire))
-        self.test_page = self.page('Tests')
-        self.test_page.append(owner.label('Describe tests that share this arrangement, including what to vary and measure.', 'dim-label'))
-        self.test_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+
+        self.test_page = self.page('Tests', 'Plan your tests',
+            'Start with a template. Open the builder to change measurements, sweeps, checks and charts.')
+        templates = Gtk.Box(homogeneous=True, spacing=10)
+        self.template_buttons = {}
+        for kind, title, caption in [('capture', 'Capture', 'Record readings'),
+                                     ('efficiency', 'Efficiency', 'Sweep a converter'),
+                                     ('maximum_output_current', 'Maximum current', 'Step the load')]:
+            tile = column(spacing=6)
+            symbol = test_symbol(kind)
+            symbol.set_halign(Gtk.Align.START)
+            tile.append(symbol)
+            tile.append(owner.label('+ ' + title, 'device-title'))
+            tile.append(owner.label(caption, 'gate-caption'))
+            button = Gtk.Button(child=tile, css_classes=['starter'])
+            button.update_property([Gtk.AccessibleProperty.LABEL], ['Add ' + title])
+            button.connect('clicked', lambda _, key=kind: self.add_template(key))
+            self.template_buttons[kind] = button
+            templates.append(button)
+        self.test_page.append(templates)
+        self.test_page.append(owner.label('Test sequence', 'section-title'))
+        self.test_box = column(spacing=12)
         self.test_page.append(self.test_box)
-        self.test_page.append(owner.button('Add Test', self.add_test))
-        self.steps = step_buttons(self.tabs, ('Overview', 'Equipment', 'Wiring', 'Tests'))
-        root.append(self.steps)
+        self.test_page.append(owner.button('Add custom test…', self.add_test))
+        self.review = self.page('Review', 'Check your experiment',
+            'Creating saves a definition. It does not connect instruments or enable outputs.')
+        self.review_content = column(spacing=14)
+        self.review.append(self.review_content)
         self.error = owner.label('', 'error')
         self.error.set_visible(False)
         root.append(self.error)
+        self.steps = step_buttons(self.tabs, ('Setup', 'Equipment', 'Wiring', 'Tests', 'Review'))
+        self.steps.append(self.save_button)
+        root.append(self.steps)
         self.tabs.connect('switch-page', self.switch_page)
         self.add_role()
-        self.add_test()
+        self.add_test('Capture')
 
-    def page(self, title):
+    def page(self, title, heading, subtitle):
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                      margin_top=16, margin_bottom=16, margin_start=8, margin_end=8)
+        box = inset(column(spacing=16), 20, 5)
+        intro = column(spacing=4)
+        intro.append(self.owner.label(heading, 'settings-title'))
+        intro.append(self.owner.label(subtitle, 'dim-label'))
+        box.append(intro)
         scroll.set_child(box)
-        self.tabs.append_page(scroll, Gtk.Label(label=title))
+        self.tabs.append_page(scroll, Gtk.Label(label=f'{self.tabs.get_n_pages()+1}   {title}'))
+        self.tabs.get_page(scroll).set_property('tab-expand', True)
         return box
+
+    def mark_starter(self, kind):
+        self.starter = kind
+        for key, button in self.starters.items():
+            if key == kind:
+                button.add_css_class('chosen')
+            else:
+                button.remove_css_class('chosen')
+
+    def choose_starter(self, kind):
+        if kind == self.starter:
+            return
+        fields = (self.name, self.description, self.dut_name, self.dut_terminals)
+        if (any(field.get_text() for field in fields) or self.wires or len(self.roles) != 1 or
+                len(self.tests) != 1 or not self.pristine_role(self.roles[0]) or self.tests[0]['edited']):
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True, text='Replace the current draft?',
+                secondary_text='Changing the starting setup replaces the fields, equipment, wiring and tests in this draft.')
+            dialog.add_button('Keep draft', Gtk.ResponseType.CANCEL)
+            dialog.add_button('Replace draft', Gtk.ResponseType.ACCEPT)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            def reply(dialog, response):
+                dialog.destroy()
+                if response == Gtk.ResponseType.ACCEPT:
+                    self.load_example(kind)
+            dialog.connect('response', reply)
+            dialog.present()
+        else:
+            self.load_example(kind)
+
+    @staticmethod
+    def pristine_role(role):
+        return (not any(role[key].get_text() for key in ('name', 'terminals', 'extra')) and
+                not role['optional'].get_active() and role['key'].get_text() == role['id'] and
+                not any(check.get_active() for check in role['checks'].values()))
+
+    def add_preset(self, kind):
+        title, _, caps, pins, optional = PRESETS[kind]
+        if len(self.roles) == 1 and self.pristine_role(self.roles[0]):
+            self.role_box.remove(self.roles.pop()['box'])
+        identity = self.unique_role(kind)
+        name = title if identity == kind else title + ' ' + identity.split('_')[-1]
+        self.add_role(dict(name=name, capabilities=caps, terminals=pins, optional=optional), identity)
+
+    def unique_role(self, base):
+        taken = {role['key'].get_text().strip() for role in self.roles}
+        # Never reuse a removed role's ID while its old wires are still present.
+        taken.update(pin.split('.')[0] for pair in self.pairs() for pin in pair if pin)
+        index = 2
+        name = base
+        while name in taken:
+            name = f'{base}_{index}'
+            index += 1
+        return name
 
     def field(self, box, title, placeholder='', value=''):
         box.append(self.owner.label(title, 'device-title'))
@@ -103,66 +238,160 @@ class ExperimentEditor(Gtk.Dialog):
         box.append(entry)
         return entry
 
-    def card(self, parent, collection):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class('gate-surface')
-        box.add_css_class('form-card')
+    def card(self, parent, collection, title, art):
+        box = column(spacing=4, css_classes=['gate-surface', 'form-card'])
         parent.append(box)
         item = {'box': box}
         collection.append(item)
-        remove = self.owner.icon_button('user-trash-symbolic', 'Remove',
-            lambda: (parent.remove(box), collection.remove(item)))
-        remove.set_halign(Gtk.Align.END)
-        box.append(remove)
+        header = Gtk.Box(spacing=10)
+        box.append(header)
+        header.append(Gtk.Image(paintable=illustration(art), pixel_size=36))
+        text = column(hexpand=True, spacing=3)
+        item['title'] = short_label(title, css_classes=['device-title'])
+        item['summary'] = short_label(css_classes=['gate-caption'])
+        text.append(item['title'])
+        text.append(item['summary'])
+        header.append(text)
+        body = column(spacing=9, visible=False, margin_top=12)
+        box.append(body)
+        item['body'] = body
+        edit = Gtk.ToggleButton(label='Edit', valign=Gtk.Align.CENTER)
+        def toggle(button):
+            body.set_visible(button.get_active())
+            button.set_label('Done' if button.get_active() else 'Edit')
+        edit.connect('toggled', toggle)
+        item['edit'] = edit
+        header.append(edit)
+        def remove():
+            parent.remove(box)
+            collection.remove(item)
+        item['remove'] = self.owner.icon_button('user-trash-symbolic', 'Remove', remove)
+        item['remove'].add_css_class('flat')
+        header.append(item['remove'])
         return item
 
     def add_role(self, definition=None, identity=None):
         definition = definition or {}
-        item = self.card(self.role_box, self.roles)
-        item['id'] = identity or 'equipment_' + str(len(self.roles))
-        item['name'] = self.field(item['box'], 'Role name', 'e.g. Input supply', definition.get('name', ''))
-        item['key'] = self.field(item['box'], 'Role identifier for test JSON', 'e.g. supply', item['id'])
-        item['optional'] = Gtk.CheckButton(label='Optional observation equipment (may be unassigned)', active=definition.get('optional', False))
-        item['box'].append(item['optional'])
-        item['terminals'] = self.field(item['box'], 'Terminals', 'e.g. Positive, Negative',
+        identity = identity or self.unique_role('equipment')
+        preset = PRESETS.get(identity.split('_')[0])
+        art = preset[1] if preset else 'other'
+        item = self.card(self.role_box, self.roles, 'Custom role', art)
+        body = item['body']
+        item['id'] = identity
+        item['name'] = self.field(body, 'Role name', 'e.g. Input supply', definition.get('name', ''))
+        item['terminals'] = self.field(body, 'Terminals', 'e.g. Positive, Negative',
                                       ', '.join(value.replace('_', ' ') for value in definition.get('terminals', [])))
+        item['optional'] = Gtk.CheckButton(label='Optional observation equipment', active=definition.get('optional', False))
+        body.append(item['optional'])
+        body.append(self.owner.label('Required functions', 'device-title'))
+        checks = Gtk.Grid(column_spacing=18, row_spacing=5)
+        body.append(checks)
         item['checks'] = {}
-        for capability, label in CAPABILITIES.items():
+        for index, (capability, label) in enumerate(CAPABILITIES.items()):
             check = Gtk.CheckButton(label=label, active=capability in definition.get('capabilities', []))
-            item['box'].append(check)
+            checks.attach(check, index % 2, index // 2, 1, 1)
             item['checks'][capability] = check
-        item['extra'] = self.field(item['box'], 'Other required functions (optional)', 'Comma-separated capability names',
+        advanced = Gtk.Expander(label='Role identifier and additional functions')
+        body.append(advanced)
+        extra = column(spacing=8, margin_top=8)
+        advanced.set_child(extra)
+        item['key'] = self.field(extra, 'Role identifier for test JSON', 'e.g. supply', item['id'])
+        item['extra'] = self.field(extra, 'Other required functions', 'Comma-separated capability names',
             ', '.join(cap for cap in definition.get('capabilities', []) if cap not in CAPABILITIES))
+        def update(*_):
+            item['title'].set_text((item['name'].get_text() or 'Custom role') +
+                                   ('  ·  Optional' if item['optional'].get_active() else ''))
+            caps = [CAPABILITIES[key] for key, check in item['checks'].items() if check.get_active()]
+            if item['extra'].get_text():
+                caps.append(item['extra'].get_text())
+            summary = '  ·  '.join(caps) or 'Choose the functions you need'
+            item['summary'].set_text(summary)
+            item['summary'].set_tooltip_text(summary)
+        for field in ('name', 'extra'):
+            item[field].connect('changed', update)
+        for check in [item['optional'], *item['checks'].values()]:
+            check.connect('toggled', update)
+        update()
+        item['edit'].set_active(not definition)
         return item
 
     def endpoints(self):
         entries = []
         components = [('dut', self.dut_name, self.dut_terminals, False)] + [
             (role['key'].get_text().strip(), role['name'], role['terminals'], role['optional'].get_active()) for role in self.roles]
+        if len({entry[0] for entry in components}) != len(components):
+            raise ValueError('Use distinct equipment identifiers and reserve dut for the device under test.')
         for identity, name, field, optional in components:
+            if not name.get_text().strip() or not identity:
+                raise ValueError('Give every device and role a name and identifier.')
+            if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', identity):
+                raise ValueError('Check the role identifier for ' + name.get_text().strip() +
+                                 '. Start with a lowercase letter and use lowercase letters, digits or underscores.')
             for terminal in terminals(field.get_text(), optional):
                 entries.append((identity + '.' + terminal, name.get_text().strip() + ' · ' + terminal.replace('_', ' ')))
         return entries
 
     def refresh_wires(self):
         endpoints = self.endpoints()
-        for wire in self.wires:
-            for side in ('from', 'to'):
-                picker = wire[side]
-                chosen = picker.get_active_id()
-                picker.remove_all()
-                for key, label in endpoints:
-                    picker.append(key, label)
-                if chosen:
-                    picker.set_active_id(chosen)
+        self.refreshing = True
+        try:
+            for wire in self.wires:
+                for side in ('from', 'to'):
+                    picker = wire[side]
+                    chosen = picker.get_active_id()
+                    picker.remove_all()
+                    for key, label in endpoints:
+                        picker.append(key, label)
+                    if chosen:
+                        picker.set_active_id(chosen)
+        finally:
+            self.refreshing = False
+        return endpoints
+
+    def pairs(self):
+        return [(wire['from'].get_active_id(), wire['to'].get_active_id()) for wire in self.wires]
 
     def switch_page(self, notebook, page, number):
+        self.show_error('')
+        self.save_button.set_visible(number == 4)
         if number == 2:
+            if self.board:
+                self.diagram.remove(self.board)
+                self.board = None
             try:
-                self.refresh_wires()
-                self.show_error('')
+                choices = self.refresh_wires()
+                self.board = WiringBoard(choices, self.pairs(), self.connect_pins)
+                self.diagram.append(self.board)
+                self.update_board()
+                self.wire_box.set_sensitive(True)
             except ValueError as exc:
-                self.show_error('Complete the DUT and equipment terminal names first. ' + str(exc))
+                self.wire_box.set_sensitive(False)
+                self.show_error('Check device and equipment terminals. ' + str(exc))
+        if number == 3:
+            for test in self.tests:
+                self.sync_roles(test)
+        if number == 4:
+            self.save_button.set_sensitive(True)
+            self.show_review()
+
+    def connect_pins(self, first, second):
+        if (first, second) in self.pairs() or (second, first) in self.pairs():
+            self.show_error('These terminals are already connected.')
+            return
+        self.show_error('')
+        self.add_wire((first, second))
+
+    def update_board(self, *_):
+        if self.refreshing or not self.board:
+            return
+        self.show_error('')
+        self.board.update_pairs(self.pairs())
+        for i, wire in enumerate(self.wires):
+            a, b = wire['from'].get_active_id(), wire['to'].get_active_id()
+            valid = a and b and a != b
+            color = COLORS[i % len(COLORS)] if valid else '#da733c'
+            wire['badge'].set_markup(f'<span foreground="{color}">●</span>  {i+1:02d}')
+            wire['box'].set_tooltip_text(None if valid else 'Choose both terminals again')
 
     def add_wire(self, endpoints=None):
         try:
@@ -170,63 +399,184 @@ class ExperimentEditor(Gtk.Dialog):
         except ValueError as exc:
             self.show_error('Complete the DUT and equipment terminal names first. ' + str(exc))
             return
-        item = self.card(self.wire_box, self.wires)
+        box = Gtk.Box(spacing=10, css_classes=['wire-row'])
+        self.wire_box.append(box)
+        item = {'box': box, 'badge': Gtk.Label()}
+        self.wires.append(item)
+        box.append(item['badge'])
         for index, side in enumerate(('from', 'to')):
-            item['box'].append(self.owner.label('From' if side == 'from' else 'To', 'device-title'))
+            if index:
+                box.append(Gtk.Image.new_from_icon_name('go-next-symbolic'))
             picker = Gtk.ComboBoxText(hexpand=True)
             picker.update_property([Gtk.AccessibleProperty.LABEL], ['Connection ' + side])
             for key, label in choices:
                 picker.append(key, label)
             if endpoints:
                 picker.set_active_id(endpoints[index])
-            item['box'].append(picker)
+            box.append(picker)
             item[side] = picker
+            picker.connect('changed', self.update_board)
+        def remove():
+            self.wire_box.remove(box)
+            self.wires.remove(item)
+            self.update_board()
+        item['remove'] = self.owner.icon_button('user-trash-symbolic', 'Remove wire', remove)
+        item['remove'].add_css_class('flat')
+        box.append(item['remove'])
+        self.update_board()
         return item
 
+    def show_review(self):
+        while self.review_content.get_first_child():
+            self.review_content.remove(self.review_content.get_first_child())
+        step = 0
+        try:
+            if not all(field.get_text().strip() for field in (self.name, self.description, self.dut_name)):
+                raise ValueError('Enter an experiment name, a purpose and the device under test.')
+            terminals(self.dut_terminals.get_text())
+            step = 1
+            endpoints = self.refresh_wires()
+            if not self.roles or any(not role['extra'].get_text().strip() and not any(
+                    check.get_active() for check in role['checks'].values()) for role in self.roles):
+                raise ValueError('Add equipment and choose at least one function for each role.')
+            step = 2
+            used = set()
+            for index, (a, b) in enumerate(self.pairs(), 1):
+                if not a or not b or a == b:
+                    raise ValueError(f'Choose two different terminals for wire {index}.')
+                used.update((a, b))
+            missing = [label for key, label in endpoints if key not in used]
+            if missing:
+                raise ValueError('Connect the remaining terminals · ' + ', '.join(missing))
+            step = 3
+            definition = self.definition()
+        except ValueError as exc:
+            self.save_button.set_sensitive(False)
+            warning = column(spacing=12, css_classes=['gate-surface', 'form-card'])
+            warning.append(self.owner.label('Needs attention', 'section-title'))
+            warning.append(self.owner.label(str(exc)))
+            label = ('Setup', 'Equipment', 'Wiring', 'Tests')[step]
+            warning.append(self.owner.button('Return to ' + label, lambda: self.tabs.set_current_page(step)))
+            self.review_content.append(warning)
+            return
+        intro = column(spacing=6, css_classes=['gate-surface', 'form-card'])
+        intro.append(self.owner.label(definition['name'], 'section-title'))
+        intro.append(self.owner.label(definition['description'], 'dim-label'))
+        self.review_content.append(intro)
+        self.review_content.append(WiringBoard(self.endpoints(), self.pairs()))
+        optional = [role['name'] for role in definition['roles'].values() if role.get('optional')]
+        if optional:
+            self.review_content.append(self.owner.label('Optional equipment  ·  ' + ', '.join(optional), 'dim-label'))
+        self.review_content.append(self.owner.label('Tests', 'section-title'))
+        for name, spec in definition['tests'].items():
+            card = column(spacing=6, css_classes=['gate-surface', 'form-card'])
+            card.append(self.owner.label(name.replace('_', ' ').capitalize(), 'device-title'))
+            card.append(self.owner.label(spec['description'], 'dim-label'))
+            outputs = [definition['roles'][key]['name'] for key in spec['outputs']]
+            card.append(self.owner.label('Controls outputs during a run · ' + ', '.join(outputs)
+                                         if outputs else 'Measurement only', 'gate-warning' if outputs else 'gate-good'))
+            self.review_content.append(card)
+
+    def sync_roles(self, item):
+        roles = item['builder'].roles
+        roles.clear()
+        for role in self.roles:
+            key = role['key'].get_text().strip()
+            roles[key] = dict(name=role['name'].get_text().strip() or key,
+                              capabilities=[k for k, check in role['checks'].items() if check.get_active()])
+        item['builder'].update_suggestions()
+
+    def open_builder(self, item):
+        self.sync_roles(item)
+        item['edited'] = True
+        dialog = Gtk.Dialog(title=item['name'].get_text() or 'Test builder', transient_for=self,
+                            default_width=960, default_height=740, modal=True, use_header_bar=True,
+                            css_classes=['gate-dialog'])
+        dialog.add_button('Done', Gtk.ResponseType.CLOSE)
+        content = dialog.get_content_area()
+        content.append(item['builder'])
+        def closed(*_):
+            content.remove(item['builder'])
+            dialog.destroy()
+            try:
+                item['summary'].set_text(item['builder'].get_spec().get('label', 'Custom test'))
+            except ValueError as exc:
+                item['summary'].set_text(str(exc))
+        dialog.connect('response', closed)
+        dialog.present()
+        return dialog
+
+    def add_template(self, kind):
+        roles = {role['key'].get_text().strip(): {
+            'capabilities': [key for key, check in role['checks'].items() if check.get_active()]
+        } for role in self.roles}
+        try:
+            spec = load_template(kind, roles)
+        except ValueError as exc:
+            self.show_error(str(exc))
+            return
+        self.show_error('')
+        base = kind.replace('_', ' ').capitalize()
+        name = base
+        names = {test['name'].get_text().strip().casefold() for test in self.tests}
+        suffix = 2
+        while name.casefold() in names:
+            name = f'{base} {suffix}'
+            suffix += 1
+        self.add_test(name, spec['description'], spec)
+
     def add_test(self, name='', description='', spec=None):
-        item = self.card(self.test_box, self.tests)
-        item['name'] = self.field(item['box'], 'Test name', 'e.g. Efficiency sweep', name)
-        item['box'].append(self.owner.label('Starting template', 'device-title'))
-        item['procedure'] = Gtk.ComboBoxText()
-        for key, label in PROCEDURES.items():
-            item['procedure'].append(key, label)
-        item['procedure'].append('custom', 'Custom JSON')
-        item['procedure'].set_active_id('custom' if spec else 'capture')
-        item['box'].append(item['procedure'])
-        item['box'].append(self.owner.label('Description', 'device-title'))
+        item = self.card(self.test_box, self.tests, name or 'New test', 'oscilloscope')
+        item['edited'] = False
+        item['name'] = self.field(item['body'], 'Test name', 'e.g. Efficiency sweep', name)
+        item['body'].append(self.owner.label('Description', 'device-title'))
         item['description'] = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                            top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
         item['description'].get_buffer().set_text(description)
         item['description'].update_property([Gtk.AccessibleProperty.LABEL], ['Test procedure'])
-        scroll = Gtk.ScrolledWindow(min_content_height=120)
+        scroll = Gtk.ScrolledWindow(min_content_height=76)
         scroll.add_css_class('frame')
         scroll.set_child(item['description'])
-        item['box'].append(scroll)
+        item['body'].append(scroll)
         item['builder'] = TestBuilder(spec or load_template('capture'),
-            [role['key'].get_text().strip() for role in self.roles])
+            {role['key'].get_text().strip(): {'name': role['name'].get_text()} for role in self.roles})
         item['specification'] = item['builder'].raw
-        item['box'].append(item['builder'])
-        def template_changed(picker):
-            kind = picker.get_active_id()
-            if kind == 'custom':
-                return
-            try:
-                roles = {role['key'].get_text().strip(): {'capabilities':[key for key, check in role['checks'].items() if check.get_active()]}
-                         for role in self.roles}
-                template = load_template(kind, roles)
-                item['builder'].set_spec(template)
-                self.show_error('')
-            except ValueError as exc:
-                self.show_error(str(exc))
-        item['procedure'].connect('changed', template_changed)
+        item['name'].connect('changed', lambda field: item['title'].set_text(field.get_text() or 'New test'))
+        item['summary'].set_text(item['builder'].original['label'])
+        build = self.owner.button('Builder…', lambda: self.open_builder(item))
+        header = item['box'].get_first_child()
+        header.insert_child_after(build, item['edit'])
+        item['build'] = build
+        item['edit'].set_active(not name)
+        def changed(*_):
+            item['edited'] = True
+        item['description'].get_buffer().connect('changed', changed)
+        item['name'].connect('changed', changed)
         return item
 
-    def load_example(self):
+    def load_example(self, kind='converter'):
+        self.mark_starter(kind)
+        if self.board:
+            self.diagram.remove(self.board)
+            self.board = None
         example = copy.deepcopy(BUCK_CONVERTER)
+        if kind == 'capture':
+            example = dict(name='Meter capture', description='Record readings over time.',
+                dut=dict(name='Device under test', terminals=['signal', 'ground']),
+                roles={'meter': dict(name='Meter', capabilities=['measure.scalar'], terminals=['positive', 'negative'])},
+                connections=[['meter.positive', 'dut.signal'], ['meter.negative', 'dut.ground']],
+                tests={'capture': load_template('capture')})
         for collection, parent in ((self.roles, self.role_box), (self.wires, self.wire_box), (self.tests, self.test_box)):
             for item in collection:
                 parent.remove(item['box'])
             collection.clear()
+        if kind == 'blank':
+            for entry in (self.name, self.description, self.dut_name, self.dut_terminals):
+                entry.set_text('')
+            self.add_role()
+            self.add_test('Capture')
+            self.show_error('')
+            return
         self.name.set_text(example['name'])
         self.description.set_text(example['description'])
         self.dut_name.set_text(example['dut']['name'])

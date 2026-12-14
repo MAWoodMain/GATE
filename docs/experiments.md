@@ -58,14 +58,15 @@ Acquisition continues during settling, without blocking sleeps on the acquisitio
 
 ## Create a definition
 
-Choose **New experiment** in the sidebar:
+Choose **New experiment** in the sidebar or press **Ctrl+N**.
 
-1. **Overview**: name, purpose, DUT and comma-separated terminal names, or load the buck converter example.
-2. **Equipment**: add named roles, their terminals, and functional requirements.
-3. **Wiring**: use terminal pickers to connect declared endpoints. Every terminal must participate. Removed endpoints must be chosen again.
-4. **Tests**: give each test a name and description, then use the test builder or load a starting template. **Advanced JSON** supports direct specification edits; load that JSON into the builder before saving. Equipment role identifiers shown in the form are the identifiers used by controls and measurements.
+1. **Setup** lets you start blank or customise a meter capture or buck converter. Enter a name, purpose, device under test and comma-separated terminals. Changing the starter asks before replacing a draft.
+2. **Equipment** adds meters, DC supplies, loads, scopes or probes by function. Use **Edit** to change terminals, required capabilities and optional roles. Custom identifiers are under **Role identifier and additional functions**. Actual hardware is assigned after saving.
+3. **Wiring** draws a wire when you select two terminals. Select the first terminal again to cancel. Reuse a connected terminal for a branch. The pickers below edit each connection, including connections on the same side of the diagram. Wire colours identify connections, without implying polarity. Every declared terminal must participate. Removed endpoints must be chosen again.
+4. **Tests** adds captures, efficiency sweeps and maximum-current tests. Converter templates require one supply and one load. **Edit** changes a name or description. **Builder…** opens the detailed editor with **Advanced JSON** support. **Done** retains changes in the draft.
+5. **Review** shows the connections, optional equipment and tests, including which roles a test controls. If validation fails, follow the link back to the relevant step. The diagram documents planned connections. Check the physical wiring and limits separately before a run.
 
-**Create** validates and saves through the service. Errors retain the draft. Success opens the new page; **Cancel** discards the draft. Display names may repeat, but each new definition receives a unique ID.
+**Create experiment** saves through the service without enabling outputs. Errors retain the draft. Success opens the new page. **Cancel** discards the draft. Display names may repeat, but each definition receives a unique ID.
 
 ## Agent API
 

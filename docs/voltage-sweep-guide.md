@@ -8,7 +8,7 @@ The screenshots show the GUI on `codex/gui-test-builder`. Launch that version wi
 
 ## 1. Create an experiment using the converter arrangement
 
-Click **New experiment** in the sidebar, then **Use Buck Converter Example** on **Overview**. Change the experiment name to **Voltage sweep walkthrough**. The example supplies the DUT, the `supply` and `load` roles, and four wiring connections. Leave those equipment and wiring definitions in place. The optional observation roles can stay unassigned.
+Click **New experiment** in the sidebar, then **Buck converter** on **Setup**. Change the experiment name to **Voltage sweep walkthrough**. The example supplies the DUT, the `supply` and `load` roles, and four wiring connections. Leave those equipment and wiring definitions in place. The optional observation roles can stay unassigned.
 
 These are simulated connections for this walkthrough. Using real equipment requires drivers with verified output-control support and operating limits appropriate to the actual DUT.
 
@@ -16,7 +16,7 @@ These are simulated connections for this walkthrough. Using real equipment requi
 
 ## 2. Add a blank measurement test
 
-Open **Tests**. Remove the two example tests using their bin buttons, then click **Add Test**. Set **Test name** to **Voltage sweep**, keep **Starting template → Measurement capture**, and enter a short description, for example “Sweep input voltage and measure the converter at each point.” Click **Create**.
+Open **Tests**. Remove the two example tests using their bin buttons, then click **Add custom test…**. Set **Test name** to **Voltage sweep** and enter a short description, for example “Sweep input voltage and measure the converter at each point.” Choose **Review → Create experiment**.
 
 This gives you one test to configure; you will add its sweep and measurements next.
 

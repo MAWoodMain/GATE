@@ -6,7 +6,7 @@ CSS = b'''
 .gate-window { background: mix(@theme_bg_color, @theme_base_color, .38); }
 .gate-window headerbar { box-shadow: none; }
 .gate-window button, .gate-dialog button { border-radius: 8px; }
-.gate-window button:not(.flat) { padding: 7px 12px; }
+.gate-window > box button:not(.flat) { padding: 7px 12px; }
 .gate-window button.suggested-action, .gate-dialog button.suggested-action {
   background: #08796c; color: white; border-color: transparent; text-shadow: none; box-shadow: none;
 }
@@ -74,6 +74,24 @@ CSS = b'''
 .gate-window .gate-rail label.sidebar-heading { margin-left: 14px; }
 .gate-window .gate-rail > label.sidebar-heading { margin-left: 26px; }
 .gate-window .gate-rail row label { font-weight: 500; }
+.creator { background: mix(@theme_bg_color, @theme_base_color, .42); }
+.creator button.starter, .creator button.pin {
+  padding: 12px; background: @theme_base_color; color: @theme_text_color;
+  box-shadow: none; border: 1px solid alpha(@theme_fg_color,.16); border-radius: 12px;
+}
+.creator button.starter:hover, .creator button.pin:hover { border-color: #11a38c; }
+.creator button.starter.chosen, .creator button.pin.pending {
+  background: mix(@theme_base_color,#10a992,.09); border-color: #109d88;
+  box-shadow: inset 0 0 0 1px #109d88;
+}
+.creator .wire-board { background: alpha(#658095,.07); border-radius: 14px; padding: 14px; }
+.creator button.pin { padding: 7px 12px; margin: 4px 0; }
+.creator .port-dot { color: #8996a3; font-size: 1.25em; }
+.creator .wired .port-dot { color: #0ca088; }
+.creator .pending .port-dot { color: #da8734; }
+.creator .wire-row { padding: 3px 8px; }
+.creator .flow-actions { padding-top: 10px; border-top: 1px solid alpha(@theme_fg_color,.12); }
+.creator .flow-actions button { padding: 7px 16px; }
 .gate-window .gate-rail row:selected label { font-weight: 650; }
 '''
 
