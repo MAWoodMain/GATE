@@ -8,7 +8,7 @@ from pathlib import Path
 
 import gi
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Gtk, Gdk, GLib, Pango
 from gate.desktop import CSS as DESKTOP_CSS
 from gate.experiment_diagram import chart_preview_texture
 from gate.expressions import Expression, RESERVED
@@ -149,7 +149,10 @@ def caption(name):
 
 
 def label(text, css=None):
-    widget = Gtk.Label(label=text, xalign=0, wrap=True)
+    widget = Gtk.Label(label=text, xalign=0, wrap=True,
+                       wrap_mode=Pango.WrapMode.WORD_CHAR)
+    if hasattr(widget, 'set_natural_wrap_mode'):
+        widget.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)
     if css:
         widget.add_css_class(css)
     return widget
@@ -204,12 +207,16 @@ class FormValue(Gtk.Box):
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if complex_field else Gtk.Orientation.HORIZONTAL,
                               spacing=12)
                 heading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-                heading.set_size_request(155, -1)
-                if expr_field:
+                if complex_field:
+                    heading.set_hexpand(True)
                     heading.set_valign(Gtk.Align.START)
-                    heading.set_margin_top(8)
                 else:
-                    heading.set_valign(Gtk.Align.START if complex_field else Gtk.Align.CENTER)
+                    heading.set_size_request(155, -1)
+                    if expr_field:
+                        heading.set_valign(Gtk.Align.START)
+                        heading.set_margin_top(8)
+                    else:
+                        heading.set_valign(Gtk.Align.CENTER)
                 if required:
                     heading.append(label(caption(key)))
                     toggle = None
@@ -1229,7 +1236,7 @@ class TestBuilder(Gtk.Box):
         nav.add_css_class('builder-nav')
         nav.set_size_request(210, -1)
         root.append(nav)
-        stack = Gtk.Stack(hexpand=True, vexpand=True)
+        stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False, vhomogeneous=False)
         root.append(stack)
         self.navigation[title] = (nav, stack)
         for index, (name, description, keys) in enumerate(steps):
@@ -1237,6 +1244,7 @@ class TestBuilder(Gtk.Box):
             row_box = Gtk.Box(spacing=8)
             row_label = label(name)
             row_label.set_hexpand(True)
+            row_label.set_valign(Gtk.Align.CENTER)
             row_box.append(row_label)
             count_badge = Gtk.Label(label='', css_classes=['builder-count'], visible=False, valign=Gtk.Align.CENTER)
             row_box.append(count_badge)
@@ -1244,11 +1252,17 @@ class TestBuilder(Gtk.Box):
             row.page_name = str(index)
             nav.append(row)
             self.nav_counts[(title, name)] = (count_badge, keys)
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, hexpand=True)
             page.add_css_class('builder-page')
-            intro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            intro.append(label(name, 'section-title'))
-            intro.append(label(description, 'dim-label'))
+            intro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+            title_lbl = label(name, 'section-title')
+            title_lbl.set_hexpand(True)
+            desc_lbl = label(description, 'dim-label')
+            desc_lbl.set_yalign(0)
+            desc_lbl.set_hexpand(True)
+            desc_lbl.set_max_width_chars(72)
+            intro.append(title_lbl)
+            intro.append(desc_lbl)
             page.append(intro)
             for key in keys:
                 toggle, field = form.children[key]
@@ -1284,6 +1298,9 @@ class TestBuilder(Gtk.Box):
         def selected(_, row):
             if row:
                 stack.set_visible_child_name(row.page_name)
+                visible_page = stack.get_visible_child()
+                if visible_page is not None:
+                    visible_page.queue_resize()
                 if not self._building:
                     self.update_suggestions()
                     self.refresh_expressions()
