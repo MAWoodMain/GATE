@@ -11,7 +11,7 @@ from gate.connections import communication_type, validate_resource
 from gate.service import BUS, PATH
 from gate.resources import documentation
 from gate.experiments import BUCK_CONVERTER
-from gate.desktop import CSS, column, display_name, icon_text, illustration, inset, short_label
+from gate.desktop import CSS, category_pill, column, display_name, icon_text, illustration, inset, short_label
 
 
 class Window(Gtk.ApplicationWindow):
@@ -50,12 +50,16 @@ class Window(Gtk.ApplicationWindow):
         header.pack_start(self.icon_button('sidebar-show-symbolic', 'Toggle sidebar',
                                           lambda: sidebar.set_visible(not sidebar.get_visible())))
         brand = Gtk.Box(spacing=12)
-        brand.append(Gtk.Image(paintable=illustration('brand'), pixel_size=34))
-        brand.append(self.label('GATE', 'gate-brand'))
-        sidebar.append(inset(brand, 24, 22))
+        brand.append(Gtk.Image(paintable=illustration('brand'), pixel_size=36))
+        brand_text = column(spacing=1, valign=Gtk.Align.CENTER)
+        brand_text.append(self.label('GATE', 'gate-brand'))
+        brand_text.append(self.label('Bench Automation', 'gate-brand-sub'))
+        brand.append(brand_text)
+        sidebar.append(inset(brand, 20, 18))
         self.new_experiment_button = self.button('New experiment', self.new_experiment)
         self.new_experiment_button.set_child(icon_text('list-add-symbolic', 'New experiment'))
-        sidebar.append(inset(self.new_experiment_button, 0, 14))
+        self.new_experiment_button.add_css_class('rail-primary')
+        sidebar.append(inset(self.new_experiment_button, 0, 12))
         sidebar.append(self.label('Workspace', 'sidebar-heading'))
         navigation_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
         sidebar.append(navigation_scroll)
@@ -308,6 +312,32 @@ class Window(Gtk.ApplicationWindow):
         dialog.present()
         return dialog
 
+    def edit_experiment(self, definition, duplicate=False):
+        from gate.experiment_editor import ExperimentEditor
+        dialog = ExperimentEditor(self, existing=definition, duplicate=duplicate)
+        dialog.present()
+        return dialog
+
+    def delete_experiment(self, definition):
+        dialog = Gtk.MessageDialog(
+            transient_for=self, modal=True,
+            text=f"Delete “{definition['name']}”?",
+            secondary_text='This removes the saved experiment definition. Past run data and reports on disk are kept.',
+        )
+        dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        delete_btn = dialog.add_button('Delete experiment', Gtk.ResponseType.ACCEPT)
+        delete_btn.add_css_class('destructive-action')
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def reply(dlg, response):
+            dlg.destroy()
+            if response == Gtk.ResponseType.ACCEPT:
+                self.command('delete_experiment', experiment=definition['id'])
+
+        dialog.connect('response', reply)
+        dialog.present()
+        return dialog
+
     def navigation_header(self, row, previous):
         row.set_header(self.label('Experiments', 'sidebar-heading')
                        if row.page != 'devices' and previous and previous.page == 'devices' else None)
@@ -336,12 +366,37 @@ class Window(Gtk.ApplicationWindow):
         self.set_title('GATE · ' + row.page_title)
 
     def experiment_page(self, definition):
-        content = column(spacing=8, margin_top=20, margin_start=28, margin_end=28)
-        heading = short_label(definition['name'], css_classes=['settings-title'])
+        content = column(spacing=10, margin_top=20, margin_start=28, margin_end=28)
+        header_row = Gtk.Box(spacing=10)
+        heading = short_label(definition['name'], css_classes=['settings-title'], hexpand=True)
         heading.set_tooltip_text(definition['name'])
-        content.append(heading)
+        header_row.append(heading)
+
+        edit_btn = self.button('Edit…', lambda d=definition: self.edit_experiment(d))
+        edit_btn.set_child(icon_text('document-edit-symbolic', 'Edit'))
+        edit_btn.set_tooltip_text('Edit experiment setup, equipment, wiring and tests')
+        header_row.append(edit_btn)
+
+        more_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, icon_name='view-more-symbolic')
+        more_btn.set_tooltip_text('More experiment actions')
+        more_btn.update_property([Gtk.AccessibleProperty.LABEL], ['More experiment actions'])
+        more_pop = Gtk.Popover()
+        more_box = column(spacing=4)
+        dup_btn = self.button('Duplicate experiment…', lambda d=definition: (more_pop.popdown(), self.edit_experiment(d, duplicate=True)))
+        dup_btn.add_css_class('flat')
+        del_btn = self.button('Delete experiment…', lambda d=definition: (more_pop.popdown(), self.delete_experiment(d)))
+        del_btn.add_css_class('flat')
+        more_box.append(dup_btn)
+        more_box.append(Gtk.Separator())
+        more_box.append(del_btn)
+        more_pop.set_child(more_box)
+        more_btn.set_popover(more_pop)
+        header_row.append(more_btn)
+        content.append(header_row)
+
         from gate.experiment_view import ExperimentView
         view = ExperimentView(self, definition)
+        view.experiment_action_buttons = [edit_btn, more_btn]
         content.append(view)
         self.experiment_views[definition['id']] = view
         return content
@@ -807,18 +862,21 @@ class Window(Gtk.ApplicationWindow):
                 while rows.get_first_child():
                     rows.remove(rows.get_first_child())
             self.labels, self.titles, self.device_actions, self.connect_buttons = {}, {}, {}, {}
-            self.device_rows, self.search_keys, self.art, self.latency = {}, {}, {}, {}
+            self.device_rows, self.search_keys, self.art, self.latency, self.cat_slots = {}, {}, {}, {}, {}
             for resource in ids:
                 kind = kind_for(resource)
                 body = Gtk.Box(spacing=14)
-                image = Gtk.Image(pixel_size=44)
+                image = Gtk.Image(pixel_size=42)
                 self.art[resource] = image
                 body.append(image)
-                details = column(spacing=5, hexpand=True, valign=Gtk.Align.CENTER)
+                details = column(spacing=4, hexpand=True, valign=Gtk.Align.CENTER)
                 body.append(details)
                 headline = Gtk.Box(spacing=8)
                 self.titles[resource] = short_label(css_classes=['device-title'])
                 headline.append(self.titles[resource])
+                cat_slot = Gtk.Box(valign=Gtk.Align.CENTER)
+                self.cat_slots[resource] = cat_slot
+                headline.append(cat_slot)
                 headline.append(self.label(kind, 'gate-transport'))
                 details.append(headline)
                 if resource not in orphans:
@@ -858,6 +916,11 @@ class Window(Gtk.ApplicationWindow):
             name = (profile.get('name') or profile['identity']) if profile else (device or saved.get(resource, {})).get('name', 'Saved instrument')
             category = (device or profile or saved.get(resource, {})).get('category', '')
             self.art[resource].set_from_paintable(illustration(category))
+            cat_slot = self.cat_slots[resource]
+            while cat_slot.get_first_child():
+                cat_slot.remove(cat_slot.get_first_child())
+            if category:
+                cat_slot.append(category_pill(category))
             title = name if (profile or {}).get('name') else display_name(name)
             self.titles[resource].set_text(title)
             self.titles[resource].set_tooltip_text((profile or {}).get('identity') or name)

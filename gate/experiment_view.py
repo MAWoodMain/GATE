@@ -2,7 +2,9 @@
 import shutil
 import copy
 from gate.test_builder import TestBuilder
-from gate.desktop import column, display_name, inset, step_buttons
+from gate.desktop import column, display_name, illustration, inset, pill, step_buttons
+from gate.experiment_diagram import WiringBoard, test_symbol
+from gate.experiment_editor import CAP_BADGES, infer_role_art, infer_test_kind
 from pathlib import Path
 import gi
 gi.require_version('Gtk', '4.0')
@@ -62,7 +64,20 @@ class ExperimentView(Gtk.Box):
             status = owner.label('Waiting for equipment…', 'dim-label')
             details.append(status)
             details.append(picker)
-            roles.append(owner.setting_row(requirement['name']+(' · Optional' if requirement.get('optional', False) else ''), details))
+            row = Gtk.Box(spacing=12)
+            row.append(Gtk.Image(paintable=illustration(infer_role_art(requirement.get('capabilities'), role)),
+                                 pixel_size=36, valign=Gtk.Align.START))
+            text = column(spacing=5, hexpand=True)
+            title_bar = Gtk.Box(spacing=8)
+            title_bar.append(owner.label(requirement['name'] + (' · Optional' if requirement.get('optional', False) else ''), 'device-title'))
+            if requirement.get('optional', False):
+                title_bar.append(pill('Optional', 'muted'))
+            else:
+                title_bar.append(pill('Required', 'teal'))
+            text.append(title_bar)
+            text.append(details)
+            row.append(text)
+            roles.append(row)
             self.pickers[role], self.role_status[role] = picker, status
         self.demo = owner.button('Add Simulated Converter Bench', self.add_demo)
         self.demo.set_halign(Gtk.Align.START)
@@ -111,7 +126,8 @@ class ExperimentView(Gtk.Box):
             test_rows.append(row)
             self.test_checks[identity], self.test_states[identity] = check, state
         self.bodies['Run'].append(self.run_selection)
-        controls = column(spacing=10, css_classes=['gate-surface', 'run-panel'], margin_bottom=16)
+        controls = column(spacing=12, css_classes=['gate-surface', 'run-panel'], margin_bottom=16)
+        self.run_controls = controls
         self.run_page.append(controls)
         self.wiring = Gtk.CheckButton()
         self.wiring.set_child(owner.label('I have checked the DUT wiring and the configured voltage, current and power limits.'))
@@ -148,11 +164,36 @@ class ExperimentView(Gtk.Box):
     def build_summary(self):
         definition = self.definition
         summary = self.bodies['Summary']
-        summary.append(self.owner.label(definition['description'], 'dim-label'))
-        _, dut_rows = self.owner.section('Device under test', '', summary)
-        dut_rows.append(self.owner.setting_row(definition['dut']['name'],
-            self.owner.label('Terminals: ' + ', '.join(terminal.replace('_', ' ') for terminal in definition['dut']['terminals']), 'dim-label')))
-        _, roles = self.owner.section('Equipment', '', summary)
+
+        # Overview + DUT hero card with terminal pills.
+        hero = column(spacing=10, css_classes=['gate-surface', 'form-card'])
+        hero.append(self.owner.label(definition['description'], 'dim-label'))
+        dut_bar = Gtk.Box(spacing=10)
+        dut_bar.append(self.owner.label(definition['dut']['name'], 'device-title'))
+        dut_bar.append(pill('DUT', 'teal'))
+        hero.append(dut_bar)
+        term_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, min_children_per_line=1,
+                                max_children_per_line=8, column_spacing=6, row_spacing=4)
+        for terminal in definition['dut']['terminals']:
+            term_flow.append(pill(terminal.replace('_', ' '), 'muted'))
+        hero.append(term_flow)
+        summary.append(hero)
+
+        # Visual wiring schematic directly on Summary tab.
+        names = {'dut': definition['dut']['name'], **{key: role['name'] for key, role in definition['roles'].items()}}
+        endpoints = []
+        for role_id, role in definition['roles'].items():
+            for term in role.get('terminals', []):
+                endpoints.append((f'{role_id}.{term}', f"{role['name']} · {term.replace('_', ' ')}"))
+        for term in definition['dut']['terminals']:
+            endpoints.append((f'dut.{term}', f"{definition['dut']['name']} · {term.replace('_', ' ')}"))
+        if endpoints:
+            wiring_section = column(spacing=8)
+            wiring_section.append(self.owner.label('Wiring schematic', 'section-title'))
+            wiring_section.append(WiringBoard(endpoints, definition['connections']))
+            summary.append(wiring_section)
+
+        _, roles = self.owner.section('Equipment roles', '', summary)
         capability_names = {
             'measure.temperature': 'Temperature readings',
             'capture.waveform': 'Calibrated waveform captures',
@@ -160,28 +201,38 @@ class ExperimentView(Gtk.Box):
             'sink.dc_current': 'DC current load',
             'measure.dc_voltage': 'DC voltage measurement',
             'measure.dc_current': 'DC current measurement',
+            'measure.scalar': 'Scalar readings',
         }
-        for requirement in definition['roles'].values():
-            roles.append(self.owner.setting_row(requirement['name']+(' · Optional' if requirement.get('optional', False) else ''), self.owner.label(
+        for role_id, requirement in definition['roles'].items():
+            row = Gtk.Box(spacing=12)
+            row.append(Gtk.Image(paintable=illustration(infer_role_art(requirement.get('capabilities'), role_id)),
+                                 pixel_size=34, valign=Gtk.Align.CENTER))
+            text = column(spacing=4, hexpand=True)
+            top = Gtk.Box(spacing=8)
+            top.append(self.owner.label(requirement['name'] + (' · Optional' if requirement.get('optional', False) else ''), 'device-title'))
+            for cap in requirement['capabilities']:
+                if cap in CAP_BADGES:
+                    lbl, tone = CAP_BADGES[cap]
+                    top.append(pill(lbl, tone))
+            text.append(top)
+            text.append(self.owner.label(
                 '  ·  '.join(capability_names.get(item, item.replace('.', ' · ').replace('_', ' '))
-                          for item in requirement['capabilities']), 'dim-label')))
-        _, wiring = self.owner.section('Wiring', '', summary)
-        names = {'dut': definition['dut']['name'], **{key: role['name'] for key, role in definition['roles'].items()}}
-        def endpoint(value):
-            component, terminal = value.split('.', 1)
-            return names[component] + ' · ' + terminal.replace('_', ' ')
-        for source, destination in definition['connections']:
-            pair = Gtk.Box(spacing=14)
-            for index, value in enumerate((source, destination)):
-                if index:
-                    pair.append(Gtk.Image.new_from_icon_name('go-next-symbolic'))
-                label = self.owner.label(endpoint(value))
-                label.set_hexpand(True)
-                pair.append(label)
-            wiring.append(pair)
+                             for item in requirement['capabilities']), 'dim-label'))
+            row.append(text)
+            roles.append(row)
+
         _, tests = self.owner.section('Tests', '', summary)
         for identity in definition['tests']:
-            tests.append(self.owner.setting_row(identity.replace('_', ' ').capitalize(), self.owner.label(test_spec(definition, identity)['description'], 'dim-label')))
+            spec = test_spec(definition, identity)
+            row = Gtk.Box(spacing=12)
+            row.append(test_symbol(infer_test_kind(spec)))
+            text = column(spacing=3, hexpand=True)
+            text.append(self.owner.label(identity.replace('_', ' ').capitalize(), 'device-title'))
+            text.append(self.owner.label(spec['description'], 'dim-label'))
+            row.append(text)
+            has_out = bool(spec.get('outputs'))
+            row.append(pill('Controls outputs' if has_out else 'Read-only', 'warn' if has_out else 'good'))
+            tests.append(row)
 
     def selected_tests(self):
         return [identity for identity, check in self.test_checks.items() if check.get_active()]
@@ -230,11 +281,12 @@ class ExperimentView(Gtk.Box):
         for key, (label, default, low, high, step, integer) in parameter_specs(self.current_spec()).items():
             spin = Gtk.SpinButton.new_with_range(low, high, step)
             spin.set_digits(0 if integer else 3)
+            spin.add_css_class('gate-mono')
             if key == self.current_spec()['acquisition']['settle_s'] and self.current_spec()['outputs']:
                 default = max(default, self.state.get('interval_s', 1.))
             spin.set_value(self.parameter_drafts.get(self.selected_test, {}).get(key, default))
             spin.update_property([Gtk.AccessibleProperty.LABEL], [label])
-            bounds = f'{low:g} – {high:g}'
+            bounds = f'Range {low:g} – {high:g}'
             self.parameter_rows.append(self.owner.setting_row(label, self.owner.label(bounds, 'gate-caption'), spin))
             self.parameters[key] = spin
         self.wiring.set_active(False)
@@ -428,12 +480,12 @@ class ExperimentView(Gtk.Box):
                             margin_start=16, margin_end=16)
             for col, key in enumerate(columns):
                 label, unit = result.get('metrics', {}).get(key, METRICS.get(key, (key.replace('_', ' ').capitalize(), '')))
-                grid.attach(self.owner.label(label + (f' ({unit})' if unit else ''), 'device-title'), col, 0, 1, 1)
+                grid.attach(self.owner.label(label + (f' ({unit})' if unit else ''), 'gate-table-header'), col, 0, 1, 1)
             for index, row in enumerate(rows[:20], 1):
                 for col, key in enumerate(columns):
                     value = row.get(key)
                     text = 'Unavailable' if value is None else f'{value:.6g}' if isinstance(value, float) else str(value).replace('_', ' ')
-                    grid.attach(self.owner.label(text), col, index, 1, 1)
+                    grid.attach(self.owner.label(text, 'gate-table-cell'), col, index, 1, 1)
             scroll = Gtk.ScrolledWindow(min_content_height=160, max_content_height=300, propagate_natural_height=True)
             scroll.add_css_class('gate-surface')
             scroll.set_child(grid)
@@ -460,7 +512,7 @@ class ExperimentView(Gtk.Box):
         identity = self.test_picker.get_active_id()
         spec = copy.deepcopy(self.current_spec())
         dialog = Gtk.Dialog(title='Waveform Channels & Screenshots', transient_for=self.owner, modal=True,
-                            default_width=580, use_header_bar=True)
+                            default_width=580, use_header_bar=True, css_classes=['gate-dialog'])
         dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
         save = dialog.add_button('Save', Gtk.ResponseType.ACCEPT)
         save.add_css_class('suggested-action')
@@ -563,7 +615,7 @@ class ExperimentView(Gtk.Box):
         from gate.secondary import add_observations
         from gate.experiments import validate_definition
         dialog = Gtk.Dialog(title='Add Secondary Measurements', transient_for=self.owner, modal=True,
-                            default_width=620, use_header_bar=True)
+                            default_width=620, use_header_bar=True, css_classes=['gate-dialog'])
         dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
         save = dialog.add_button('Add', Gtk.ResponseType.ACCEPT)
         save.add_css_class('suggested-action')
@@ -792,6 +844,11 @@ class ExperimentView(Gtk.Box):
         self.run_selection.set_text('    /    '.join(selection))
 
         self.wiring.set_visible(output_tests)
+        if hasattr(self, 'run_controls'):
+            if output_tests:
+                self.run_controls.add_css_class('run-panel-caution')
+            else:
+                self.run_controls.remove_css_class('run-panel-caution')
         self.start.set_label('Run Selected Tests & Enable Outputs' if output_tests else 'Run Selected Tests')
         previous_tests = {item['test']: item for item in sequence['tests']} if sequence and sequence['experiment'] == self.definition['id'] else {}
         for identity, check in self.test_checks.items():
@@ -841,6 +898,8 @@ class ExperimentView(Gtk.Box):
         self.test_picker.set_sensitive(not running and not self.saving)
         self.parameter_rows.set_sensitive(not running and not self.saving)
         self.edit_spec_button.set_sensitive(self.owner.online and supported and not running and not self.saving)
+        for btn in getattr(self, 'experiment_action_buttons', ()):
+            btn.set_sensitive(self.owner.online and supported and not running and not self.saving)
         self.wiring.set_sensitive(not running and not self.saving)
         for picker in self.pickers.values():
             picker.set_sensitive(not running and not self.saving)

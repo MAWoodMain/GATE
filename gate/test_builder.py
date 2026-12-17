@@ -5,7 +5,11 @@ from pathlib import Path
 
 import gi
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gtk, Gdk
+from gi.repository import Gtk, Gdk, GLib
+from gate.desktop import CSS as DESKTOP_CSS
+from gate.experiment_diagram import chart_preview_texture
+
+_CSS_LOADED = False
 
 SCHEMA = json.loads((Path(__file__).parent / 'templates/test-v1.schema.json').read_text())
 PRESENTATION = {'plots', 'table', 'notes'}
@@ -469,24 +473,29 @@ class FormValue(Gtk.Box):
 
 class TestBuilder(Gtk.Box):
     def __init__(self, spec, roles=()):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        global _CSS_LOADED
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.roles = roles
         self.add_css_class('test-builder')
-        provider = Gtk.CssProvider()
-        provider.load_from_data(b'.test-builder .builder-card { border: 1px solid alpha(currentColor, 0.15); border-radius: 10px; padding: 12px; } .test-builder .builder-page { padding: 24px; } .test-builder .builder-nav { padding: 8px; border-right: 1px solid alpha(currentColor, 0.12); } .test-builder .builder-nav row { padding: 10px; border-radius: 6px; }')
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        if not _CSS_LOADED and Gdk.Display.get_default():
+            provider = Gtk.CssProvider()
+            provider.load_from_data(DESKTOP_CSS)
+            Gtk.StyleContext.add_provider_for_display(
+                Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            _CSS_LOADED = True
         self.tabs = Gtk.Notebook(vexpand=True)
         self.append(self.tabs)
         self.tabs.connect('switch-page', lambda *_: self.update_suggestions())
-        self.error = Gtk.Label(xalign=0, wrap=True)
+        self.error = Gtk.Label(xalign=0, wrap=True, hexpand=True)
         self.error.add_css_class('error')
-        review = Gtk.Box(spacing=12, margin_top=8, margin_start=12, margin_end=12, margin_bottom=8)
+        review = Gtk.Box(spacing=12, css_classes=['builder-footer'])
         check = Gtk.Button(label='Check test')
         check.connect('clicked', self.check_test)
         review.append(check)
         review.append(self.error)
         self.append(review)
-        self.raw = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.NONE)
+        self.raw = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.NONE,
+                                top_margin=10, bottom_margin=10, left_margin=12, right_margin=12)
         self.raw.get_buffer().connect('changed', self.raw_changed)
         self.set_spec(spec)
 
@@ -511,18 +520,21 @@ class TestBuilder(Gtk.Box):
             self.tabs.remove_page(0)
         self.forms = forms
         self.navigation = {}
+        self.nav_counts = {}
         for title, form in forms.items():
             content = self.workflow(title, form)
             self.tabs.append_page(content, Gtk.Label(label=title))
         advanced = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        advanced.append(Gtk.Label(label='Load JSON to update the forms. Refresh JSON to copy current form edits here.', wrap=True))
+        bar_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=['builder-json-bar'])
+        bar_wrap.append(label('Load JSON to update the visual forms. Refresh JSON to copy current form edits here.', 'dim-label'))
         bar = Gtk.Box(spacing=8)
-        for label, callback in [('Load JSON into builder', self.load_json), ('Refresh JSON from builder', self.refresh_json)]:
-            button = Gtk.Button(label=label)
+        for text, callback in [('Load JSON into builder', self.load_json), ('Refresh JSON from builder', self.refresh_json)]:
+            button = Gtk.Button(label=text)
             button.connect('clicked', callback)
             bar.append(button)
-        advanced.append(bar)
-        scroll = Gtk.ScrolledWindow(min_content_height=300, vexpand=True)
+        bar_wrap.append(bar)
+        advanced.append(bar_wrap)
+        scroll = Gtk.ScrolledWindow(min_content_height=300, vexpand=True, css_classes=['builder-json-frame'])
         scroll.set_child(self.raw)
         advanced.append(scroll)
         self.tabs.append_page(advanced, Gtk.Label(label='Advanced JSON'))
@@ -531,6 +543,7 @@ class TestBuilder(Gtk.Box):
         self.error.set_text('')
         self.update_suggestions()
         self.update_preview()
+        self.update_nav_counts()
 
     def workflow(self, title, form):
         if title == 'Testing':
@@ -554,20 +567,29 @@ class TestBuilder(Gtk.Box):
         nav = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, valign=Gtk.Align.FILL)
         nav.add_css_class('navigation-sidebar')
         nav.add_css_class('builder-nav')
-        nav.set_size_request(180, -1)
+        nav.set_size_request(210, -1)
         root.append(nav)
         stack = Gtk.Stack(hexpand=True, vexpand=True)
         root.append(stack)
         self.navigation[title] = (nav, stack)
         for index, (name, description, keys) in enumerate(steps):
             row = Gtk.ListBoxRow()
-            row.set_child(label(name))
+            row_box = Gtk.Box(spacing=8)
+            row_label = label(name)
+            row_label.set_hexpand(True)
+            row_box.append(row_label)
+            count_badge = Gtk.Label(label='', css_classes=['builder-count'], visible=False, valign=Gtk.Align.CENTER)
+            row_box.append(count_badge)
+            row.set_child(row_box)
             row.page_name = str(index)
             nav.append(row)
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+            self.nav_counts[(title, name)] = (count_badge, keys)
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
             page.add_css_class('builder-page')
-            page.append(label(name, 'title-2'))
-            page.append(label(description, 'dim-label'))
+            intro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            intro.append(label(name, 'section-title'))
+            intro.append(label(description, 'dim-label'))
+            page.append(intro)
             for key in keys:
                 toggle, field = form.children[key]
                 box = field.get_parent()
@@ -577,21 +599,25 @@ class TestBuilder(Gtk.Box):
                     box.remove(box.get_first_child())
                 page.append(box)
             if keys == ('plots',):
-                page.append(label('Chart layout', 'heading'))
-                self.preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+                page.append(label('Live chart layout preview', 'section-title'))
+                self.preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
                 self.preview.add_css_class('builder-card')
-                self.preview_title = label('')
-                self.preview_title.add_css_class('heading')
-                self.preview_y = label('')
-                self.preview_x = label('')
-                self.preview.append(self.preview_title)
+                preview_top = Gtk.Box(spacing=8)
+                self.preview_title = label('', 'device-title')
+                self.preview_title.set_hexpand(True)
+                self.preview_meta = Gtk.Label(label='', css_classes=['gate-pill', 'gate-pill-teal'], valign=Gtk.Align.CENTER)
+                preview_top.append(self.preview_title)
+                preview_top.append(self.preview_meta)
+                self.preview.append(preview_top)
+                self.preview_y = label('', 'gate-caption')
+                self.preview_x = label('', 'gate-caption')
+                self.preview_x.set_halign(Gtk.Align.END)
                 self.preview.append(self.preview_y)
-                placeholder = Gtk.Label(label='Measurement data will appear here', height_request=80)
-                placeholder.add_css_class('dim-label')
-                self.preview.append(placeholder)
+                self.preview_canvas = Gtk.Picture(height_request=148, content_fit=Gtk.ContentFit.CONTAIN)
+                self.preview.append(self.preview_canvas)
                 self.preview.append(self.preview_x)
                 page.append(self.preview)
-                page.append(label('Axis labels preview the first chart. Measurement data appears after a run.', 'dim-label'))
+                page.append(label('Previews the first configured chart. Real measurement data renders after a run.', 'dim-label'))
             scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
             scroll.set_child(page)
             stack.add_named(scroll, str(index))
@@ -599,11 +625,33 @@ class TestBuilder(Gtk.Box):
             if row:
                 stack.set_visible_child_name(row.page_name)
                 self.update_suggestions()
+                self.update_nav_counts()
                 if hasattr(self, 'preview'):
                     self.update_preview()
         nav.connect('row-selected', selected)
         nav.select_row(nav.get_row_at_index(0))
         return root
+
+    def update_nav_counts(self):
+        if not hasattr(self, 'nav_counts'):
+            return
+        for (title, _), (badge, keys) in self.nav_counts.items():
+            form = self.forms.get(title)
+            if not form:
+                continue
+            total = 0
+            has_collection = False
+            for key in keys:
+                if key not in form.children:
+                    continue
+                toggle, field = form.children[key]
+                if field.kind in ('array', 'object') and not field.children:
+                    has_collection = True
+                    if toggle is None or toggle.get_active():
+                        total += len(field.rows)
+            badge.set_visible(has_collection and total > 0)
+            if total > 0:
+                badge.set_text(str(total))
 
     def update_suggestions(self):
         if not hasattr(self, 'forms'):
@@ -623,8 +671,8 @@ class TestBuilder(Gtk.Box):
         self.metric_labels = metrics
         def visit(field):
             field.display_names = metrics
-            field.on_added = self.update_suggestions
-            field.on_edit = self.update_preview
+            field.on_added = lambda: (self.update_suggestions(), self.update_nav_counts())
+            field.on_edit = lambda: (self.update_preview(), self.update_nav_counts())
             if field.name in ('x', 'y', 'series', 'column'):
                 field.suggest(metrics)
             elif field.name == 'role':
@@ -647,8 +695,18 @@ class TestBuilder(Gtk.Box):
             return
         plot = plots[0] if plots else {}
         self.preview_title.set_text(plot.get('title') or 'Your chart')
+        kind = plot.get('kind', 'line')
+        x_scale = plot.get('x_scale', 'linear')
+        y_scale = plot.get('y_scale', 'linear')
+        has_series = bool(plot.get('series'))
+        self.preview_meta.set_text(f"{CHOICES.get(kind, kind)} · {x_scale}/{y_scale}")
         self.preview_y.set_text('↑  ' + (plot.get('y_label') or getattr(self, 'metric_labels', {}).get(plot.get('y'), plot.get('y')) or 'Choose a vertical result'))
         self.preview_x.set_text('→  ' + (plot.get('x_label') or getattr(self, 'metric_labels', {}).get(plot.get('x'), plot.get('x')) or 'Choose a horizontal axis'))
+        if hasattr(self, 'preview_canvas'):
+            try:
+                self.preview_canvas.set_paintable(chart_preview_texture(kind, x_scale, y_scale, has_series))
+            except GLib.Error:
+                self.preview_canvas.set_paintable(None)
 
     def check_test(self, *_):
         from gate.test_spec import validate_test, parameter_values, expand_axes
@@ -661,8 +719,10 @@ class TestBuilder(Gtk.Box):
                 from gate.expressions import Expression
                 count = Expression(spec['acquisition']['repeat'], values).evaluate(values)
             self.error.remove_css_class('error')
-            self.error.set_text(f"Definition valid · {count} points at starting values. Equipment is checked before a run.")
+            self.error.add_css_class('gate-good')
+            self.error.set_text(f"✓  Definition valid · {count} points at starting values. Equipment is checked before a run.")
         except (ValueError, TypeError) as exc:
+            self.error.remove_css_class('gate-good')
             self.error.add_css_class('error')
             self.error.set_text('Needs attention: ' + str(exc))
 

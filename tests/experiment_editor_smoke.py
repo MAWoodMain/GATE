@@ -208,11 +208,22 @@ try:
             assert definition['roles']['thermal']['optional'] and not definition['roles']['thermal']['terminals']
             assert len(definition['tests']) == 2
             assert definition['tests']['efficiency']['label'] == 'Efficiency built in GUI'
+            # Editing an existing experiment preserves its ID and pre-populates its blueprint.
+            edit_dlg = window.edit_experiment(definition)
+            dialogs.append(edit_dlg)
+            assert edit_dlg.identity == definition['id'] and edit_dlg.editing
+            assert edit_dlg.name.get_text() == 'Created in desktop smoke test'
+            assert len(edit_dlg.wires) == 4 and len(edit_dlg.tests) == 2
+            edit_dlg.clear_wires()
+            assert len(edit_dlg.wires) == 0
+            edit_dlg.auto_wire()
+            assert len(edit_dlg.wires) == 4
+            edit_dlg.response(Gtk.ResponseType.CANCEL)
             cancelled = window.new_experiment()
             dialogs.append(cancelled)
             cancelled.response(Gtk.ResponseType.CANCEL)
             assert cancelled.identity not in call(proxy(), 'Snapshot')['experiments']
-            print('PASS: experiment editor validation, wiring changes, add/remove, failure retry, live save and navigation, cancel')
+            print('PASS: experiment editor validation, wiring changes, auto-wire, edit existing, add/remove, failure retry, live save and navigation, cancel')
         except Exception as exc:
             errors.append(exc)
         window.close()

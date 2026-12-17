@@ -9,27 +9,30 @@ from gate.service import BUS, PATH
 
 
 CSS = b"""
+.gate-output { background-color: @theme_bg_color; color: @theme_fg_color; }
 .gate-output .panel-content { padding: 22px; }
 .gate-output .eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 1.2px; }
-.gate-output .instrument-name { font-size: 19px; font-weight: 700; }
+.gate-output .instrument-name { font-size: 19px; font-weight: 800; }
 .gate-output .subtle { opacity: 0.62; font-size: 11px; }
-.gate-output .readout { background: #172128; color: #f2f7fa; border-radius: 16px; padding: 16px; }
-.gate-output .readout .eyebrow { color: #a8b8c2; }
-.gate-output .state-pill { border-radius: 20px; padding: 5px 10px; background: #2c3942; font-size: 11px; font-weight: 700; }
-.gate-output .state-pill.energized { background: #235b43; color: #aaf0c5; }
-.gate-output .metric-title { font-size: 11px; color: #a8b8c2; }
-.gate-output .metric-value { font-family: monospace; font-size: 30px; font-weight: 600; }
-.gate-output .metric-unit { font-size: 13px; padding-bottom: 5px; color: #a8b8c2; }
-.gate-output .voltage-value { color: #80d9ee; }
-.gate-output .current-value { color: #f4cf86; }
-.gate-output .power-value { font-size: 23px; }
-.gate-output .readout-note { font-size: 11px; color: #a8b8c2; }
-.gate-output .control-card { border: 1px solid alpha(@theme_fg_color, 0.12); background: alpha(@theme_fg_color, 0.025); border-radius: 12px; padding: 12px; }
+.gate-output .readout { background: #101b24; color: #f2f7fa; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; padding: 16px 18px; }
+.gate-output .readout .eyebrow { color: #94a3b8; }
+.gate-output .state-pill { border-radius: 20px; padding: 4px 11px; background: #263643; font-size: 11px; font-weight: 700; }
+.gate-output .state-pill.energized { background: rgba(34, 197, 94, 0.22); border: 1px solid rgba(74, 222, 128, 0.4); color: #86efac; }
+.gate-output .metric-title { font-size: 11px; color: #94a3b8; }
+.gate-output .metric-value { font-family: monospace; font-feature-settings: "tnum" 1; font-size: 30px; font-weight: 600; }
+.gate-output .metric-unit { font-size: 13px; padding-bottom: 5px; color: #94a3b8; }
+.gate-output .voltage-value { color: #7dd3fc; }
+.gate-output .current-value { color: #fcd34d; }
+.gate-output .power-value { font-size: 22px; color: #5eead4; }
+.gate-output .readout-note { font-size: 11px; color: #94a3b8; }
+.gate-output .control-card { border: 1px solid alpha(@theme_fg_color, 0.11); background: mix(@theme_base_color, @theme_bg_color, 0.35); border-radius: 12px; padding: 13px; }
 .gate-output .control-title { font-weight: 700; font-size: 12px; }
-.gate-output .setpoint { font-family: monospace; font-size: 23px; min-height: 38px; padding: 3px 8px; }
-.gate-output .apply-button { min-height: 28px; }
+.gate-output .setpoint { font-family: monospace; font-feature-settings: "tnum" 1; font-size: 22px; min-height: 38px; padding: 3px 8px; }
+.gate-output .apply-button { min-height: 28px; border-radius: 8px; }
 .gate-output .section-heading { font-size: 12px; font-weight: 700; }
-.gate-output .output-button { min-height: 40px; font-weight: 700; font-size: 14px; border-radius: 10px; }
+.gate-output .output-button { min-height: 42px; font-weight: 700; font-size: 14px; border-radius: 10px; }
+.gate-output button.suggested-action { background-color: #0d9488; background-image: none; color: #ffffff; border-color: transparent; }
+.gate-output button.suggested-action:hover { background-color: #0f766e; }
 .gate-output .status-line { font-size: 11px; opacity: 0.75; }
 .gate-output .protection-content { padding-top: 12px; }
 """
