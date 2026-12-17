@@ -9,6 +9,86 @@ from gate.waveforms import STATISTICS
 CONTROLS = {'voltage': ('set_voltage', 'voltage'), 'current': ('set_current', 'current'),
             'current_limit': ('set_current_limit', 'current')}
 BASE_METRICS = {'elapsed_s': ('Elapsed time', 's')}
+ROLE_CAPABILITIES = (
+    ('min_voltage', 'Minimum voltage', 'V', ('source.dc_voltage', 'sink.dc_current')),
+    ('max_voltage', 'Maximum voltage', 'V', ('source.dc_voltage', 'sink.dc_current')),
+    ('min_current', 'Minimum current', 'A', ('source.dc_voltage', 'sink.dc_current')),
+    ('max_current', 'Maximum current', 'A', ('source.dc_voltage', 'sink.dc_current')),
+    ('max_power_w', 'Maximum power', 'W', ('source.dc_voltage', 'sink.dc_current')),
+    ('max_points', 'Max waveform points', 'pts', ('capture.waveform',)),
+)
+
+
+def _is_finite_number(value):
+    try:
+        return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def role_capability_specs(roles):
+    """Return {role.property: (display_label, unit, role, prop)} for declared roles."""
+    result = {}
+    items = roles.items() if isinstance(roles, dict) else ((role, {}) for role in (roles or ()))
+    for role, meta in items:
+        if not isinstance(role, str) or not re.fullmatch('[a-z][a-z0-9_]{0,63}', role):
+            continue
+        is_dict = isinstance(meta, dict)
+        role_name = meta.get('name', role) if is_dict else role
+        caps = set(meta.get('capabilities', ())) if is_dict and 'capabilities' in meta else None
+        for prop, label, unit, required in ROLE_CAPABILITIES:
+            if caps is None or any(cap in caps for cap in required):
+                result[f'{role}.{prop}'] = (f'{role_name} · {label}', unit, role, prop)
+    return result
+
+
+def role_capability_names(roles):
+    return set(role_capability_specs(roles))
+
+
+def role_capability_values(devices):
+    """Extract only driver-declared finite capability limits from bound devices or snapshots."""
+    values = {}
+    for role, device in (devices or {}).items():
+        if device is None:
+            continue
+        is_dict = isinstance(device, dict)
+        limits = device.get('experiment_limits') if is_dict else getattr(device, 'experiment_limits', None)
+        if isinstance(limits, dict):
+            voltage = limits.get('voltage')
+            if isinstance(voltage, (list, tuple)) and len(voltage) == 2:
+                if _is_finite_number(voltage[0]):
+                    values[f'{role}.min_voltage'] = float(voltage[0])
+                if _is_finite_number(voltage[1]):
+                    values[f'{role}.max_voltage'] = float(voltage[1])
+            current = limits.get('current')
+            if isinstance(current, (list, tuple)) and len(current) == 2:
+                if _is_finite_number(current[0]):
+                    values[f'{role}.min_current'] = float(current[0])
+                if _is_finite_number(current[1]):
+                    values[f'{role}.max_current'] = float(current[1])
+            power = limits.get('power_w')
+            if _is_finite_number(power):
+                values[f'{role}.max_power_w'] = float(power)
+        waveforms = device.get('waveform_capabilities') if is_dict else getattr(device, 'waveform_capabilities', None)
+        if isinstance(waveforms, dict):
+            max_points = [cap.get('max_points') for cap in waveforms.values()
+                          if isinstance(cap, dict) and _is_finite_number(cap.get('max_points'))]
+            if max_points:
+                values[f'{role}.max_points'] = int(min(max_points))
+    return values
+
+
+def evaluate_number(expression, values, field, allowed=None):
+    names = set(values) if allowed is None else set(values) | set(allowed)
+    compiled = Expression(expression, names)
+    value = compiled.evaluate(values)
+    if not _is_finite_number(value):
+        missing = sorted(name for name in compiled.names if values.get(name) is None)
+        if missing:
+            raise ValueError(f'{field}: unavailable instrument capability or value: ' + ', '.join(missing))
+        number(value, field)
+    return value
 
 
 def identifier(value):
@@ -81,6 +161,8 @@ def validate_test(value, roles):
         if parameter['type'] == 'integer' and any(int(parameter[field]) != parameter[field] for field in ('default', 'min', 'max', 'step')):
             raise ValueError('Integer parameters require integer bounds, default and step')
     param_names = set(spec['parameters'])
+    cap_names = role_capability_names(roles)
+    base_names = param_names | cap_names
     def role(key):
         if not isinstance(key, str) or key not in roles:
             raise ValueError('Unknown equipment role: '+str(key))
@@ -98,7 +180,7 @@ def validate_test(value, roles):
     for bounds in spec['limits'].values():
         fields(bounds, ('voltage', 'current'))
         for bound in bounds.values():
-            Expression(bound, param_names)
+            Expression(bound, base_names)
     for axis in spec['axes']:
         fields(axis, ('id', 'label', 'unit'), ('role', 'control', 'start', 'stop', 'step', 'values'))
         identifier(axis['id'])
@@ -112,26 +194,26 @@ def validate_test(value, roles):
             if any(key in axis for key in ('start', 'stop', 'step')) or not isinstance(axis['values'], list) or not 1 <= len(axis['values']) <= 1000:
                 raise ValueError('Use either axis values or start/stop/step')
             for item in axis['values']:
-                Expression(item, param_names)
+                Expression(item, base_names)
         else:
             if not {'start', 'stop', 'step'} <= set(axis):
                 raise ValueError('Sweep axis requires start, stop and step')
             for key in ('start', 'stop', 'step'):
-                Expression(axis[key], param_names)
+                Expression(axis[key], base_names)
         if 'control' in axis:
-            control(dict(axis, value=0), param_names)
+            control(dict(axis, value=0), base_names)
     axis_names = {axis['id'] for axis in spec['axes']}
-    context = param_names | axis_names | set(BASE_METRICS)
+    context = base_names | axis_names | set(BASE_METRICS)
     for item in spec['setup']:
         fields(item, ('role', 'control', 'value'))
-        control(item, param_names)
+        control(item, base_names)
     for item in spec['before_point']:
         fields(item, ('role', 'control', 'value'))
-        control(item, param_names | axis_names)
+        control(item, base_names | axis_names)
     acquisition = spec['acquisition']
     fields(acquisition, ('settle_s', 'samples', 'repeat', 'capture_all', 'on_invalid'))
     for key in ('settle_s', 'samples', 'repeat'):
-        Expression(acquisition[key], param_names)
+        Expression(acquisition[key], base_names)
     if type(acquisition['capture_all']) is not bool or acquisition['on_invalid'] not in ('record', 'fail'):
         raise ValueError('Acquisition requires capture_all boolean and on_invalid record/fail')
     if spec['outputs'] and acquisition['on_invalid'] != 'fail':
@@ -180,15 +262,15 @@ def validate_test(value, roles):
             raise ValueError('Waveform requires a required boolean and settled/transition phase')
         if type(waveform['max_captures']) is not int or not 1 <= waveform['max_captures'] <= 64:
             raise ValueError('Waveforms allow at most 64 captures per definition')
-        Expression(waveform['when'], param_names | axis_names if waveform['phase'] == 'transition' else context | measured)
+        Expression(waveform['when'], base_names | axis_names if waveform['phase'] == 'transition' else context | measured)
         for field in ('points', 'window_s', 'pretrigger', 'timeout_s'):
             if waveform[field] is not None:
-                Expression(waveform[field], param_names | axis_names)
+                Expression(waveform[field], base_names | axis_names)
         if waveform['trigger'] is not None:
             fields(waveform['trigger'], ('level', 'slope'))
             if waveform['trigger']['slope'] not in ('rising', 'falling'):
                 raise ValueError('Trigger slope must be rising or falling')
-            Expression(waveform['trigger']['level'], param_names | axis_names)
+            Expression(waveform['trigger']['level'], base_names | axis_names)
         if waveform['phase'] == 'transition' and waveform['trigger'] is None:
             raise ValueError('Transition captures require an explicit hardware trigger condition')
         if key+'_status' in names:
@@ -352,10 +434,10 @@ def sweep_values(start, stop, step):
     return [start + index*step for index in range(count)] + [stop]
 
 
-def expand_axes(spec, values):
+def expand_axes(spec, values, allowed=None):
     axes = []
     for axis in spec['axes']:
-        evaluate = lambda expression: Expression(expression, values).evaluate(values)
+        evaluate = lambda expression: evaluate_number(expression, values, 'Axis value', allowed=allowed)
         points = ([evaluate(expression) for expression in axis['values']] if 'values' in axis else
                   sweep_values(*(evaluate(axis[key]) for key in ('start', 'stop', 'step'))))
         for value in points:

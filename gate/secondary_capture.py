@@ -6,7 +6,7 @@ import math
 import time
 from pathlib import Path
 from gate.expressions import Expression
-from gate.test_spec import number
+from gate.test_spec import number, evaluate_number
 from gate.waveforms import STATISTICS, validate_waveform, preview_rows, validate_screenshot
 
 
@@ -32,14 +32,15 @@ class CapturePlan:
         for key, spec in self.specs.items():
             requests = []
             for step in plan.steps:
-                values = dict(plan.parameters, **step)
+                values = dict(plan.base_values, **step)
+                allowed = plan.base_names | set(step)
                 def evaluate(field):
-                    return Expression(spec[field], values).evaluate(values) if spec[field] is not None else None
-                points = evaluate('points')
-                number(points, 'Waveform points')
+                    return evaluate_number(spec[field], values, 'Waveform '+field, allowed=allowed) if spec[field] is not None else None
+                points = evaluate_number(spec['points'], values, 'Waveform points', allowed=allowed)
                 if int(points) != points or not 2 <= points <= 16384:
                     raise ValueError('Waveform points must be an integer between 2 and 16384')
-                window, pretrigger, timeout = evaluate('window_s'), evaluate('pretrigger'), evaluate('timeout_s')
+                window, pretrigger = evaluate('window_s'), evaluate('pretrigger')
+                timeout = evaluate_number(spec['timeout_s'], values, 'Waveform timeout_s', allowed=allowed)
                 for field, value, low, high in [('window_s', window, 1e-9, 60.), ('pretrigger', pretrigger, 0., .95), ('timeout_s', timeout, .1, 30.)]:
                     if value is None and field != 'timeout_s':
                         continue
@@ -48,8 +49,7 @@ class CapturePlan:
                         raise ValueError('Waveform '+field+' is outside its supported range')
                 trigger = None
                 if spec['trigger']:
-                    level = Expression(spec['trigger']['level'], values).evaluate(values)
-                    number(level, 'Trigger level')
+                    level = evaluate_number(spec['trigger']['level'], values, 'Trigger level', allowed=allowed)
                     trigger = dict(level=level, slope=spec['trigger']['slope'])
                 requests.append(dict(channel=spec['channel'], unit=spec['unit'], phase=spec['phase'], points=int(points),
                     window_s=window, pretrigger=pretrigger, trigger=trigger, timeout_s=timeout,
@@ -99,7 +99,7 @@ class Captures:
             if self.counts[key] >= spec['max_captures']:
                 self.status[key] = 'limit_reached'
                 continue
-            condition = Expression(spec['when'], context).evaluate(context)
+            condition = Expression(spec['when'], self.run.base_names | set(context)).evaluate(context)
             if condition is False:
                 continue
             if condition is not True:

@@ -662,6 +662,152 @@ button.pin.pending {
   border: 1px solid alpha(@theme_fg_color, 0.14);
 }
 
+/* -- Dynamic expression controls (fx picker & inline preview) ------------ */
+
+.test-builder menubutton.fx-button > button {
+  min-width: 40px;
+  min-height: 0;
+  padding: 4px 10px;
+  font-family: monospace;
+  font-weight: 700;
+  font-style: italic;
+  font-size: 0.88em;
+  border-radius: 7px;
+  background-color: alpha(@theme_fg_color, 0.06);
+  background-image: none;
+  border: 1px solid alpha(@theme_fg_color, 0.14);
+  color: alpha(@theme_fg_color, 0.78);
+  box-shadow: none;
+}
+
+.test-builder menubutton.fx-button > button:hover {
+  background-color: alpha(#14b8a6, 0.14);
+  border-color: alpha(#14b8a6, 0.5);
+  color: mix(@theme_fg_color, #2dd4bf, 0.8);
+}
+
+.test-builder menubutton.fx-button.fx-button-active > button {
+  background-color: alpha(#14b8a6, 0.18);
+  border-color: alpha(#14b8a6, 0.52);
+  color: mix(@theme_fg_color, #2dd4bf, 0.85);
+}
+
+.fx-popover > contents {
+  padding: 12px;
+  border-radius: 12px;
+  background-color: @theme_bg_color;
+  color: @theme_fg_color;
+  border: 1px solid alpha(@theme_fg_color, 0.14);
+}
+
+.fx-section-title {
+  font-size: 0.76em;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  opacity: 0.62;
+  margin-top: 6px;
+}
+
+.fx-popover button.fx-item {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background-color: alpha(@theme_fg_color, 0.04);
+  background-image: none;
+  border: 1px solid alpha(@theme_fg_color, 0.09);
+  color: @theme_fg_color;
+  box-shadow: none;
+}
+
+.fx-popover button.fx-item:hover {
+  background-color: alpha(#14b8a6, 0.13);
+  border-color: alpha(#14b8a6, 0.45);
+}
+
+.fx-popover button.fx-cap-btn {
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-family: monospace;
+  font-size: 0.8em;
+  font-weight: 600;
+  background-color: alpha(#38bdf8, 0.11);
+  background-image: none;
+  border: 1px solid alpha(#38bdf8, 0.3);
+  color: mix(@theme_fg_color, #7dd3fc, 0.82);
+  box-shadow: none;
+}
+
+.fx-popover button.fx-cap-btn:hover {
+  background-color: alpha(#38bdf8, 0.22);
+  border-color: alpha(#38bdf8, 0.55);
+}
+
+.fx-popover button.fx-create-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 0.84em;
+  font-weight: 600;
+  background-color: alpha(#14b8a6, 0.14);
+  background-image: none;
+  border: 1px solid alpha(#14b8a6, 0.45);
+  color: mix(@theme_fg_color, #2dd4bf, 0.85);
+  box-shadow: none;
+}
+
+.fx-popover button.fx-create-btn:hover {
+  background-color: alpha(#14b8a6, 0.24);
+  border-color: #14b8a6;
+}
+
+.fx-popover button.fx-tab {
+  padding: 3px 9px;
+  border-radius: 99px;
+  font-size: 0.8em;
+  font-weight: 600;
+  background-color: alpha(@theme_fg_color, 0.06);
+  background-image: none;
+  border: 1px solid alpha(@theme_fg_color, 0.1);
+  color: alpha(@theme_fg_color, 0.78);
+  box-shadow: none;
+}
+
+.fx-popover button.fx-tab:hover {
+  background-color: alpha(@theme_fg_color, 0.12);
+}
+
+.fx-popover button.fx-tab.fx-tab-active {
+  background-color: alpha(#14b8a6, 0.2);
+  border-color: alpha(#14b8a6, 0.52);
+  color: mix(@theme_fg_color, #5eead4, 0.85);
+}
+
+.fx-code {
+  font-family: monospace;
+  font-size: 0.84em;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background-color: alpha(@theme_fg_color, 0.08);
+  color: mix(@theme_fg_color, #5eead4, 0.65);
+}
+
+.fx-preview {
+  font-size: 0.82em;
+  font-family: monospace;
+  padding: 1px 2px;
+}
+
+.fx-preview-ok {
+  color: mix(@theme_fg_color, #22c55e, 0.78);
+}
+
+.fx-preview-dynamic {
+  color: mix(@theme_fg_color, #38bdf8, 0.82);
+}
+
+.fx-preview-error {
+  color: mix(@theme_fg_color, #f87171, 0.86);
+}
+
 /* -- Results table & summary grid ---------------------------------------- */
 
 .gate-table-header {

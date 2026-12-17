@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from gate.experiments import check_bindings
 from gate.procedures import test_spec
-from gate.test_spec import BASE_METRICS, CONTROLS, validate_test, parameter_values, expand_axes, number
+from gate.test_spec import (BASE_METRICS, CONTROLS, validate_test, parameter_values, expand_axes,
+                            number, evaluate_number, role_capability_names, role_capability_values)
 from gate.expressions import Expression
 from gate.secondary_capture import required_roles, waveform_columns, CapturePlan, Captures
 
@@ -130,11 +131,14 @@ class ExperimentPlan:
         self.requested_bindings = copy.deepcopy(bindings)
         self.bindings = checked['bindings']
         self.devices = {role: instruments[key] for role, key in self.bindings.items()}
-        self.steps = expand_axes(self.spec, self.parameters)
+        self.role_capability_names = role_capability_names(self.definition['roles'])
+        self.role_values = role_capability_values(self.devices)
+        self.base_values = dict(self.role_values, **self.parameters)
+        self.base_names = set(self.base_values) | self.role_capability_names
+        self.steps = expand_axes(self.spec, self.base_values, allowed=self.base_names)
         acquisition = self.spec['acquisition']
         def acquisition_value(key, low, high, integer=False):
-            value = Expression(acquisition[key], self.parameters).evaluate(self.parameters)
-            number(value, 'Acquisition '+key)
+            value = evaluate_number(acquisition[key], self.base_values, 'Acquisition '+key, allowed=self.base_names)
             if not low <= value <= high or integer and int(value) != value:
                 raise ValueError('Invalid acquisition '+key)
             return int(value) if integer else value
@@ -167,7 +171,7 @@ class ExperimentPlan:
             self.channels[key] = (metric['role'], channel) if channel else None
             self.metrics[key] = (metric['label'], metric['unit'])
         self.metrics.update(waveform_columns(self.spec))
-        names = set(self.parameters) | set(self.metrics) | set(self.spec['derived'])
+        names = self.base_names | set(self.metrics) | set(self.spec['derived'])
         self.derived_expressions = {}
         for key, metric in self.spec['derived'].items():
             self.derived_expressions[key] = Expression(metric['expression'], names)
@@ -190,15 +194,13 @@ class ExperimentPlan:
         self.capture_plan = CapturePlan(self)
 
     def control_value(self, operation, context):
-        value = Expression(operation['value'], context).evaluate(context)
-        number(value, 'Control value')
-        return value
+        return evaluate_number(operation['value'], context, 'Control value', allowed=self.base_names | set(context))
 
     def validate_controls(self):
         operations = list(self.spec['setup'])
-        all_operations = [(item, self.parameters) for item in operations]
+        all_operations = [(item, self.base_values) for item in operations]
         for step in self.steps:
-            context = dict(self.parameters, **step)
+            context = dict(self.base_values, **step)
             all_operations += [(item, context) for item in self.spec['before_point']]
             all_operations += [(dict(role=axis['role'], control=axis['control'], value=step[axis['id']]), context)
                                for axis in self.spec['axes'] if 'control' in axis]
@@ -219,8 +221,7 @@ class ExperimentPlan:
                     raise ValueError(role + ': missing verified '+quantity+' limits')
                 for bound in bounds:
                     number(bound, 'Driver limit')
-                value = Expression(envelope[quantity], self.parameters).evaluate(self.parameters)
-                number(value, role+' operating limit')
+                value = evaluate_number(envelope[quantity], self.base_values, role+' operating limit', allowed=self.base_names)
                 if not bounds[0] <= value <= bounds[1]:
                     raise ValueError(role+': operating '+quantity+' envelope exceeds driver limits')
                 maxima[quantity] = value
@@ -262,6 +263,7 @@ class ExperimentRun(ExperimentPlan):
         super().__init__(definition, test, bindings, supplied, instruments, resolve, interval,
                          enable_outputs, wiring_confirmed)
         self.points, self.summary, self.frames, self.group_points = [], [], [], []
+        self.capture_all_keys = set()
         self.step_index = 0
         self.pending_point = None
         self.pending_required_invalid = False
@@ -315,7 +317,7 @@ class ExperimentRun(ExperimentPlan):
                     self.channel_devices.append(device)
                     device.begin_experiment_channels(channels)
             for operation in self.spec['setup']:
-                self.apply_control(operation, self.parameters)
+                self.apply_control(operation, self.base_values)
             self.set_point()
             for role in self.output_roles:
                 self.devices[role].set_enabled(True)
@@ -333,7 +335,7 @@ class ExperimentRun(ExperimentPlan):
 
     def set_point(self):
         self.frames.clear()
-        context = dict(self.parameters, **self.steps[self.step_index])
+        context = dict(self.base_values, **self.steps[self.step_index])
         for operation in self.spec['before_point']:
             self.apply_control(operation, context)
         self.armed_statistics = {}
@@ -363,10 +365,10 @@ class ExperimentRun(ExperimentPlan):
         reduction = self.reduction
         if not reduction:
             return
-        accepted = [point for point in self.group_points if self.where_expression.evaluate(dict(self.parameters, **point)) is True]
+        accepted = [point for point in self.group_points if self.where_expression.evaluate(dict(self.base_values, **point)) is True]
         row = {key:self.group_points[0][key] for key in reduction['group_by']}
         for key, metadata in reduction['metrics'].items():
-            values = [self.summary_expressions[key].evaluate(dict(self.parameters, **point)) for point in accepted]
+            values = [self.summary_expressions[key].evaluate(dict(self.base_values, **point)) for point in accepted]
             values = [value for value in values if value is not None]
             reducer = metadata['reducer']
             row[key] = (len(values) if reducer == 'count' else None if not values else
@@ -389,7 +391,7 @@ class ExperimentRun(ExperimentPlan):
                 if identity not in batches or batches[identity]['error']:
                     raise ValueError(f'{role}: instrument disconnected or acquisition failed')
             if any(stage == 'continuous' for stage, _, _ in self.checks):
-                values = dict(self.parameters, **self.steps[self.step_index], elapsed_s=(cycle_ns-self.origin_ns)/1e9)
+                values = dict(self.base_values, **self.steps[self.step_index], elapsed_s=(cycle_ns-self.origin_ns)/1e9)
                 for key, metric in self.scalar_metrics.items():
                     identity = self.bindings.get(metric['role'])
                     channel = self.channels[key]
@@ -417,7 +419,7 @@ class ExperimentRun(ExperimentPlan):
                         (len(self.points), role, identity, reading.channel, value, reading.unit, quality,
                          cycle_ns-self.origin_ns, batch['start_ns']-self.origin_ns, batch['end_ns']-self.origin_ns))
             self.db.commit()
-            context = dict(self.parameters, **self.steps[self.step_index], elapsed_s=(cycle_ns-self.origin_ns)/1e9)
+            context = dict(self.base_values, **self.steps[self.step_index], elapsed_s=(cycle_ns-self.origin_ns)/1e9)
             required_invalid = False
             for key, metric in self.scalar_metrics.items():
                 value, unit, quality = frame.get(self.channels[key], (None, '', 'missing'))
@@ -431,6 +433,7 @@ class ExperimentRun(ExperimentPlan):
                     key = role+'.'+channel
                     self.metrics[key] = (self.definition['roles'][role]['name']+' · '+channel, unit)
                     context[key] = value if quality == 'ok' else None
+                    self.capture_all_keys.add(key)
             self.calculate(context, 'sample_mean')
             if self.pending_point is not None:
                 if required_invalid:
@@ -450,13 +453,13 @@ class ExperimentRun(ExperimentPlan):
             point = dict(self.steps[self.step_index], elapsed_s=context['elapsed_s'], quality='ok')
             sample_keys = set(self.scalar_metrics) | {key for key, metric in self.spec['derived'].items() if metric['aggregate'] == 'sample_mean'}
             if self.spec['acquisition']['capture_all']:
-                sample_keys |= {key for sample in self.frames for key in sample if '.' in key}
+                sample_keys |= {key for sample in self.frames for key in sample if key in self.capture_all_keys}
             for key in sorted(sample_keys):
                 values = [sample.get(key) for sample in self.frames]
                 point[key] = sum(values)/len(values) if all(value is not None for value in values) else None
             point.update({key:None for key in waveform_columns(self.spec)})
             point.update(self.armed_statistics)
-            point_context = dict(self.parameters, **point)
+            point_context = dict(self.base_values, **point)
             self.calculate(point_context, 'point')
             point.update({key:point_context.get(key) for key, metric in self.spec['derived'].items() if metric['aggregate'] == 'point'})
             self.frames.clear()
@@ -465,7 +468,7 @@ class ExperimentRun(ExperimentPlan):
             if required_invalid and self.spec['acquisition']['on_invalid'] == 'fail':
                 self.complete_point()
                 return
-            self.captures.start('settled', dict(self.parameters, **point))
+            self.captures.start('settled', dict(self.base_values, **point))
             if self.captures.poll(point):
                 self.complete_point()
         except Exception as exc:
@@ -508,7 +511,7 @@ class ExperimentRun(ExperimentPlan):
     def complete_point(self):
         point = self.pending_point
         self.pending_point = None
-        context = dict(self.parameters, **point)
+        context = dict(self.base_values, **point)
         self.calculate(context, 'point')
         point.update({key:context.get(key) for key, metric in self.spec['derived'].items() if metric['aggregate'] == 'point'})
         point['quality'] = 'invalid' if self.pending_required_invalid or self.captures.failure else 'unavailable' if any(value is None for key,value in point.items() if key not in self.secondary_names) else 'ok'
@@ -523,8 +526,8 @@ class ExperimentRun(ExperimentPlan):
             raise ValueError('Required readback is unavailable; test stopped')
         if self.captures.failure:
             raise ValueError(self.captures.failure)
-        self.check('point', dict(self.parameters, **point))
-        stop_value = self.stop_expression.evaluate(dict(self.parameters, **point)) if self.stop_expression else False
+        self.check('point', dict(self.base_values, **point))
+        stop_value = self.stop_expression.evaluate(dict(self.base_values, **point)) if self.stop_expression else False
         if self.stop_expression and stop_value is None:
             raise ValueError('Stop condition is unavailable; test stopped')
         stopped = stop_value is True

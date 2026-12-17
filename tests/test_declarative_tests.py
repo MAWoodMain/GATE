@@ -233,3 +233,88 @@ class DeclarativeTests(unittest.TestCase):
         self.assertEqual(svg.count('<circle'), 2)
         self.assertIn(' M', svg, 'Line must restart after unavailable values')
         self.assertNotIn(' V input', svg)
+
+    def test_role_capability_expressions_and_runtime_clamping(self):
+        expr = Expression('min(60, bias.max_voltage)', {'bias.max_voltage'})
+        self.assertEqual(expr.names, {'bias.max_voltage'})
+        self.assertEqual(expr.evaluate({'bias.max_voltage': 30.}), 30.)
+        self.assertEqual(expr.evaluate({'bias.max_voltage': 80.}), 60)
+        for bad in ('bias.max_voltage.real', '(1 + 2).real', 'min.max_voltage',
+                    'bias.__class__', 'other.max_voltage', 'bias.secret'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Expression(bad, {'bias.max_voltage'})
+
+        self.engine.command('demo_experiment', {})
+        spec = self.spec()
+        spec['parameters'] = {
+            'target_max_v': dict(label='Target max voltage', unit='V', default=60., min=1., max=100., step=1., type='number'),
+        }
+        spec['axes'] = [dict(
+            id='drive_v', label='Applied voltage', unit='V', role='bias', control='voltage',
+            start='min(10, bias.max_voltage)', stop='min(target_max_v, bias.max_voltage)', step=10,
+        )]
+        spec['outputs'] = ['bias']
+        spec['limits'] = {'bias': dict(voltage='min(target_max_v, bias.max_voltage)', current='min(2, bias.max_current)')}
+        spec['setup'] = [dict(role='bias', control='current_limit', value='min(2, bias.max_current)')]
+        spec['acquisition'].update(repeat=1, settle_s=.1, on_invalid='fail')
+        spec['measurements']['signal_v'].pop('channel')
+        spec['measurements']['signal_v']['quantity'] = 'voltage'
+        spec['derived'] = {'pct_of_max': dict(label='Percent of supply max', unit='%', expression='drive_v / bias.max_voltage * 100', aggregate='point')}
+        spec['plots'] = [dict(kind='line', data='points', x='drive_v', y='pct_of_max', title='Supply headroom')]
+        run = self.run_test(spec, 'demo:converter_supply', True)
+        self.assertEqual(run.metadata['state'], 'completed', run.metadata['error'])
+        self.assertEqual([point['drive_v'] for point in run.points], [10., 20., 30.])
+        self.assertAlmostEqual(run.points[-1]['pct_of_max'], 100.)
+        self.assertNotIn('bias.max_voltage', run.points[0])
+
+    def test_missing_capability_fails_cleanly_and_coalesce_provides_fallback(self):
+        # Role advertises source.dc_voltage (so bias.max_voltage is valid in schema),
+        # but a driver without experiment_limits must fail cleanly rather than fabricating a number.
+        bare = SimpleNamespace(id='bare', name='Bare source', category='psu', simulated=True,
+                               experiment_capabilities=['source.dc_voltage'], read=self.read, close=lambda: None)
+        self.engine.instruments['bare'] = bare
+        spec = self.spec()
+        spec['parameters'] = {}
+        spec['axes'] = [dict(id='level', label='Level', unit='V', start=1, stop='min(60, bias.max_voltage)', step=1)]
+        spec['acquisition']['repeat'] = 1
+        item = definition(spec, controlled=True)
+        self.engine.command('save_experiment', dict(experiment=item))
+        with self.assertRaisesRegex(ValueError, 'bias.max_voltage'):
+            self.engine.command('start_experiment', dict(experiment=item['id'], test='custom_test', bindings={'bias': 'bare'}))
+
+        # Coalesce allows explicit fallback when a capability is absent.
+        spec['axes'][0]['stop'] = 'coalesce(bias.max_voltage, 3)'
+        item = definition(spec, controlled=True)
+        self.engine.command('save_experiment', dict(experiment=item))
+        self.engine.command('start_experiment', dict(experiment=item['id'], test='custom_test', bindings={'bias': 'bare'}))
+        run = self.engine.experiment_run
+        for _ in range(30):
+            if not run.active:
+                break
+            run.due = 0.
+            self.engine.cycle()
+        self.assertEqual(run.metadata['state'], 'completed', run.metadata['error'])
+        self.assertEqual([point['level'] for point in run.points], [1, 2, 3])
+
+    def test_capture_all_does_not_leak_role_capability_keys_into_points(self):
+        self.engine.command('demo_experiment', {})
+        spec = self.spec()
+        spec['acquisition'].update(capture_all=True, repeat=1)
+        spec['measurements']['signal_v'].pop('channel')
+        spec['measurements']['signal_v']['quantity'] = 'voltage'
+        spec['derived'] = {'headroom_v': metric('bias.max_voltage - signal_v')}
+        item = definition(spec, controlled=True)
+        self.engine.command('save_experiment', dict(experiment=item))
+        self.engine.command('start_experiment', dict(experiment=item['id'], test='custom_test',
+            bindings={'bias': 'demo:converter_supply'}, enable_outputs=False, wiring_confirmed=False))
+        run = self.engine.experiment_run
+        for _ in range(30):
+            if not run.active:
+                break
+            run.due = 0.
+            self.engine.cycle()
+        self.assertEqual(run.metadata['state'], 'completed', run.metadata['error'])
+        self.assertIn('bias.voltage', run.points[0])
+        self.assertNotIn('bias.max_voltage', run.points[0])
+        self.assertNotIn('bias.max_current', run.points[0])
+        self.assertAlmostEqual(run.points[0]['headroom_v'], 30. - run.points[0]['signal_v'])

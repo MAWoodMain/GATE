@@ -312,16 +312,22 @@ class ExperimentView(Gtk.Box):
                              ('. Derived: '+', '.join(derived) if derived else '')+
                              '. Charts: '+('; '.join(charts) or 'none specified')+'. Table and CSV use the configured dataset.')
 
+    def bound_devices(self):
+        available = {item['id']: item for item in self.state.get('instruments', []) if not item.get('error')}
+        return {role: available[picker.get_active_id()]
+                for role, picker in self.pickers.items()
+                if picker.get_active_id() in available}
+
     def edit_specification(self):
         identity = self.test_picker.get_active_id()
         dialog = Gtk.Dialog(title='Test Builder', transient_for=self.owner, modal=True,
-                            default_width=960, default_height=760, use_header_bar=True, css_classes=['gate-dialog'])
+                            default_width=980, default_height=780, use_header_bar=True, css_classes=['gate-dialog'])
         dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
         save = dialog.add_button('Save', Gtk.ResponseType.ACCEPT)
         save.add_css_class('suggested-action')
         content = dialog.get_content_area()
         content.set_spacing(12)
-        editor = TestBuilder(self.current_spec(), self.definition['roles'])
+        editor = TestBuilder(self.current_spec(), self.definition['roles'], devices=self.bound_devices())
         content.append(editor)
         dialog.builder = editor
         error = self.owner.label('', 'error')
@@ -540,10 +546,18 @@ class ExperimentView(Gtk.Box):
             # Expressions remain intact unless the user changes the displayed value.
             configured_timeout = wave['timeout_s']
             from gate.expressions import Expression
-            from gate.test_spec import expand_axes
-            values = dict(self.parameters_for_test(identity))
-            values.update(expand_axes(spec, values)[0])
-            initial_timeout = Expression(configured_timeout, values).evaluate(values)
+            from gate.test_spec import expand_axes, role_capability_names, role_capability_values
+            bound = self.bound_devices()
+            values = dict(role_capability_values(bound), **self.parameters_for_test(identity))
+            allowed = set(values) | role_capability_names(self.definition['roles'])
+            try:
+                values.update(expand_axes(spec, values, allowed=allowed)[0])
+            except ValueError:
+                pass
+            allowed |= set(values)
+            initial_timeout = Expression(configured_timeout, allowed).evaluate(values)
+            if not isinstance(initial_timeout, (int, float)) or isinstance(initial_timeout, bool):
+                initial_timeout = 10.
             timeout.set_value(initial_timeout)
             rows.append(self.owner.setting_row('Capture timeout (seconds)', timeout))
             screenshot.connect('toggled', lambda check, spin=timeout: spin.set_value(max(10., spin.get_value())) if check.get_active() else None)

@@ -1,7 +1,8 @@
-"""Bounded arithmetic/boolean expressions. No Python eval, attributes or I/O."""
+"""Bounded arithmetic/boolean expressions. No Python eval, reflection or I/O."""
 import ast
 import math
 import operator
+import re
 
 FUNCTIONS = {'abs': abs, 'min': min, 'max': max, 'sqrt': math.sqrt,
              'log': math.log, 'log10': math.log10}
@@ -10,6 +11,7 @@ BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
           ast.Div: operator.truediv, ast.Mod: operator.mod}
 COMPARE = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
            ast.GtE: operator.ge, ast.Eq: operator.eq, ast.NotEq: operator.ne}
+_IDENT = re.compile(r'^[a-z][a-z0-9_]{0,63}\Z')
 
 
 class Expression:
@@ -25,14 +27,23 @@ class Expression:
         nodes = list(ast.walk(self.tree))
         if len(nodes) > 128:
             raise ValueError('Expression is too complex')
-        allowed = (ast.Constant, ast.Name, ast.Load, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
-                   ast.IfExp, ast.Call, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow,
+        allowed = (ast.Constant, ast.Name, ast.Attribute, ast.Load, ast.BinOp, ast.UnaryOp, ast.BoolOp,
+                   ast.Compare, ast.IfExp, ast.Call, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow,
                    ast.UAdd, ast.USub, ast.Not, ast.And, ast.Or, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
+        attr_owners = set()
+        referenced = set()
         for node in nodes:
             if not isinstance(node, allowed):
                 raise ValueError('Unsupported expression syntax: ' + type(node).__name__)
             if isinstance(node, ast.Constant) and node.value is not None and not isinstance(node.value, (int, float, bool)):
                 raise ValueError('Expressions cannot contain strings or containers')
+            if isinstance(node, ast.Attribute):
+                # Allow static two-part role.property keys only; never perform Python attribute lookup.
+                if (not isinstance(node.value, ast.Name) or node.value.id in RESERVED or
+                        not _IDENT.fullmatch(node.value.id) or not _IDENT.fullmatch(node.attr)):
+                    raise ValueError('Unsupported property reference')
+                attr_owners.add(id(node.value))
+                referenced.add(f'{node.value.id}.{node.attr}')
             if isinstance(node, ast.Call):
                 if not isinstance(node.func, ast.Name) or node.func.id not in RESERVED or node.keywords or not 1 <= len(node.args) <= 8:
                     raise ValueError('Only bounded arithmetic functions are allowed')
@@ -41,13 +52,19 @@ class Expression:
                     raise ValueError(node.func.id + ' takes one argument')
                 if node.func.id in ('min', 'max', 'coalesce') and arity < 2:
                     raise ValueError(node.func.id + ' takes at least two arguments')
-        self.names = {node.id for node in nodes if isinstance(node, ast.Name)} - RESERVED
+        callees = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+        for node in nodes:
+            if isinstance(node, ast.Name):
+                if id(node) in attr_owners:
+                    continue
+                if node.id in RESERVED:
+                    if id(node) not in callees:
+                        raise ValueError('Function names cannot be used as values')
+                    continue
+                referenced.add(node.id)
+        self.names = referenced
         if self.names - set(names):
             raise ValueError('Unknown expression names: ' + ', '.join(sorted(self.names - set(names))))
-        # Function identifiers must appear only as the callee of an allowed call.
-        callees = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
-        if any(isinstance(node, ast.Name) and node.id in RESERVED and id(node) not in callees for node in nodes):
-            raise ValueError('Function names cannot be used as values')
         self.source = source
 
     def evaluate(self, values):
@@ -56,6 +73,8 @@ class Expression:
                 return node.value
             if isinstance(node, ast.Name):
                 return values.get(node.id)
+            if isinstance(node, ast.Attribute):
+                return values.get(f'{node.value.id}.{node.attr}')
             if isinstance(node, ast.IfExp):
                 condition = run(node.test)
                 return None if condition is None else run(node.body if condition else node.orelse)

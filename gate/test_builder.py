@@ -1,6 +1,9 @@
 """Schema-backed GTK forms for execution and result presentation settings."""
+import ast
 import copy
 import json
+import math
+import re
 from pathlib import Path
 
 import gi
@@ -8,10 +11,24 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib
 from gate.desktop import CSS as DESKTOP_CSS
 from gate.experiment_diagram import chart_preview_texture
+from gate.expressions import Expression, RESERVED
+from gate.secondary_capture import waveform_columns
+from gate.test_spec import (
+    BASE_METRICS,
+    evaluate_number,
+    expand_axes,
+    identifier,
+    parameter_values,
+    role_capability_names,
+    role_capability_specs,
+    role_capability_values,
+    validate_test,
+)
 
 _CSS_LOADED = False
 
 SCHEMA = json.loads((Path(__file__).parent / 'templates/test-v1.schema.json').read_text())
+EXPRESSION_SCHEMA = SCHEMA['$defs']['expression']
 PRESENTATION = {'plots', 'table', 'notes'}
 
 
@@ -19,6 +36,57 @@ def resolve(schema):
     if '$ref' in schema:
         return SCHEMA['$defs'][schema['$ref'].rsplit('/', 1)[1]]
     return schema
+
+
+def is_expression_schema(raw_schema):
+    if not isinstance(raw_schema, dict):
+        return False
+    return raw_schema.get('$ref') == '#/$defs/expression' or resolve(raw_schema) == EXPRESSION_SCHEMA
+
+
+def is_plain_literal(text):
+    text = text.strip()
+    if not text:
+        return True
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return False
+    return value is None or isinstance(value, (int, float, bool))
+
+
+def extract_expression_names(value):
+    """Return referenced variable / role.property names in a value without raising."""
+    if not isinstance(value, str) or not value.strip():
+        return set()
+    try:
+        tree = ast.parse(value, mode='eval').body
+    except (SyntaxError, RecursionError):
+        return set()
+    nodes = list(ast.walk(tree))
+    attr_owners = set()
+    referenced = set()
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            attr_owners.add(id(node.value))
+            referenced.add(f'{node.value.id}.{node.attr}')
+    callees = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+    for node in nodes:
+        if isinstance(node, ast.Name):
+            if id(node) in attr_owners or id(node) in callees or node.id in RESERVED:
+                continue
+            referenced.add(node.id)
+    return referenced
+
+
+def slugify_identifier(text, fallback='input_value'):
+    cleaned = re.sub(r'[^a-z0-9]+', '_', (text or '').strip().lower()).strip('_')
+    if not cleaned or not cleaned[0].isalpha():
+        cleaned = 'p_' + cleaned if cleaned else fallback
+    cleaned = cleaned[:64]
+    if cleaned in RESERVED:
+        cleaned = (cleaned + '_value')[:64]
+    return cleaned
 
 
 def initial(schema):
@@ -67,6 +135,13 @@ SINGULAR = {'parameters': 'parameter', 'axes': 'sweep', 'measurements': 'measure
             'setup': 'setup action', 'before_point': 'action', 'outputs': 'equipment role',
             'limits': 'equipment limit', 'notes': 'note', 'columns': 'column',
             'secondary_measurements': 'observation', 'waveforms': 'waveform capture'}
+FORMULA_HELPERS = (
+    ('min', 'Smallest of', 'min(a, b)', 'Pick the lower of two values, e.g. min(60, supply.max_voltage)'),
+    ('max', 'Largest of', 'max(a, b)', 'Pick the higher of two values, e.g. max(0.5, load.min_current)'),
+    ('coalesce', 'Fallback', 'coalesce(a, b)', 'Use the first value that is available'),
+    ('abs', 'Absolute', 'abs(x)', 'Magnitude without sign'),
+    ('if', 'Condition', 'a if c else b', 'Choose between two values based on a condition'),
+)
 
 
 def caption(name):
@@ -89,15 +164,22 @@ def direct_children(widget):
 
 class FormValue(Gtk.Box):
     """A recursive form; serialization preserves omitted options and JSON types."""
-    def __init__(self, schema, value, name='', roles=()):
+    def __init__(self, schema, value, name='', roles=(), builder=None, path=(), parent_form=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.raw_schema = schema
         self.schema = schema = resolve(schema)
         self.original_value = copy.deepcopy(value)
         self.roles = roles
+        self.builder = builder
+        self.path = path
+        self.parent_form = parent_form
+        self.row_key_entry = None
         self.children = {}
         self.rows = []
+        self.row_summaries = {}
         self.name = name
         self.kind = schema.get('type')
+        self.is_expression = is_expression_schema(self.raw_schema)
         if self.kind == 'object' and not isinstance(value, dict):
             raise ValueError((name or 'Object') + ' must be an object')
         if self.kind == 'array' and not isinstance(value, list):
@@ -107,7 +189,8 @@ class FormValue(Gtk.Box):
             self.enabled = Gtk.CheckButton(label='Configure', active=value is not None)
             self.append(self.enabled)
             option = next(option for option in schema['anyOf'] if option.get('type') == 'object')
-            self.nested = FormValue(option, value if value is not None else initial(option), roles=roles)
+            self.nested = FormValue(option, value if value is not None else initial(option),
+                                    roles=roles, builder=builder, path=path, parent_form=self)
             self.append(self.nested)
             self.nested.set_sensitive(value is not None)
             self.enabled.connect('toggled', lambda button: self.nested.set_sensitive(button.get_active()))
@@ -117,11 +200,16 @@ class FormValue(Gtk.Box):
                 required = key in schema.get('required', [])
                 resolved = resolve(child_schema)
                 complex_field = resolved.get('type') in ('object', 'array')
+                expr_field = is_expression_schema(child_schema)
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if complex_field else Gtk.Orientation.HORIZONTAL,
                               spacing=12)
                 heading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
                 heading.set_size_request(155, -1)
-                heading.set_valign(Gtk.Align.START if complex_field else Gtk.Align.CENTER)
+                if expr_field:
+                    heading.set_valign(Gtk.Align.START)
+                    heading.set_margin_top(8)
+                else:
+                    heading.set_valign(Gtk.Align.START if complex_field else Gtk.Align.CENTER)
                 if required:
                     heading.append(label(caption(key)))
                     toggle = None
@@ -129,7 +217,8 @@ class FormValue(Gtk.Box):
                     toggle = Gtk.CheckButton(label=caption(key), active=key in value)
                     heading.append(toggle)
                 box.append(heading)
-                field = FormValue(child_schema, value[key] if key in value else initial(child_schema), key, roles)
+                field = FormValue(child_schema, value[key] if key in value else initial(child_schema),
+                                  key, roles, builder=builder, path=path + (key,), parent_form=self)
                 field.set_hexpand(True)
                 if toggle:
                     field.set_visible(toggle.get_active())
@@ -195,14 +284,547 @@ class FormValue(Gtk.Box):
                 self.append(self.picker)
                 self.suggest(list(roles) if name == 'role' else ())
             self.entry.update_property([Gtk.AccessibleProperty.LABEL], [caption(name) or 'Value'])
-            if 'anyOf' in schema:
-                self.entry.set_placeholder_text('Number or expression, e.g. start_v + 1')
-            if name == 'role':
-                self.entry.set_tooltip_text('Equipment roles: ' + ', '.join(roles))
-            if not hasattr(self, 'picker'):
-                self.append(self.entry)
+            if self.is_expression:
+                self.entry.set_placeholder_text('Number, input, or formula — click fx to insert')
+                input_row = Gtk.Box(spacing=6)
+                input_row.append(self.entry)
+                self.fx_button = Gtk.MenuButton(label='fx',
+                    tooltip_text='Use an adjustable input, instrument capability, or formula')
+                self.fx_button.add_css_class('fx-button')
+                self.fx_popover = Gtk.Popover()
+                self.fx_popover.add_css_class('fx-popover')
+                self.fx_popover.set_has_arrow(True)
+                self.fx_popover.connect('show', self._populate_fx_popover)
+                self.fx_button.set_popover(self.fx_popover)
+                input_row.append(self.fx_button)
+                self.append(input_row)
+                self.preview_label = label('', 'fx-preview')
+                self.preview_label.set_visible(False)
+                self.append(self.preview_label)
+                self.entry.connect('changed', self._on_expression_changed)
+            else:
+                if name == 'role':
+                    self.entry.set_tooltip_text('Equipment roles: ' + ', '.join(roles))
+                if not hasattr(self, 'picker'):
+                    self.append(self.entry)
         if schema.get('description'):
             self.set_tooltip_text(schema['description'])
+
+    def expression_scope(self):
+        root = self.path[0] if self.path else ''
+        if root in ('axes', 'limits', 'setup', 'acquisition'):
+            return 'base'
+        if root == 'before_point':
+            return 'axes'
+        if root == 'waveforms':
+            if self.path and self.path[-1] == 'when' and self.parent_form and 'phase' in self.parent_form.children:
+                phase_entry = self.parent_form.children['phase'][1].entry
+                if phase_entry.get_active_id() == 'settled':
+                    return 'measured'
+            return 'axes'
+        if root in ('derived', 'checks', 'stop_when', 'reduce'):
+            return 'full'
+        return 'base'
+
+    def inferred_unit(self):
+        if not self.path:
+            return ''
+        root = self.path[0]
+        leaf = self.path[-1]
+        if root == 'axes':
+            owner = self.parent_form
+            if owner and 'unit' not in owner.children and owner.parent_form:
+                owner = owner.parent_form
+            if owner and 'unit' in owner.children:
+                return owner.children['unit'][1].entry.get_text().strip()
+        if root == 'limits':
+            return 'V' if leaf == 'voltage' else 'A' if leaf == 'current' else ''
+        if root in ('setup', 'before_point') and self.parent_form and 'control' in self.parent_form.children:
+            ctrl = self.parent_form.children['control'][1].entry.get_active_id()
+            return 'V' if ctrl == 'voltage' else 'A' if ctrl in ('current', 'current_limit') else ''
+        if root == 'acquisition':
+            return 's' if leaf == 'settle_s' else ''
+        if root == 'waveforms':
+            if leaf in ('window_s', 'timeout_s'):
+                return 's'
+            if leaf == 'points':
+                return 'pts'
+            owner = self.parent_form
+            while owner and 'unit' not in owner.children:
+                owner = owner.parent_form
+            if owner and 'unit' in owner.children:
+                return owner.children['unit'][1].entry.get_text().strip()
+        if root in ('derived', 'reduce') and self.parent_form and 'unit' in self.parent_form.children:
+            return self.parent_form.children['unit'][1].entry.get_text().strip()
+        return ''
+
+    def parameterize_defaults(self):
+        """Infer friendly defaults when turning this expression field into an adjustable input."""
+        root = self.path[0] if self.path else ''
+        leaf = self.path[-1] if self.path else (self.name or 'value')
+        unit = self.inferred_unit()
+        parent_label = ''
+        if self.parent_form:
+            owner = self.parent_form
+            if 'label' not in owner.children and owner.parent_form and 'label' in owner.parent_form.children:
+                owner = owner.parent_form
+            if 'label' in owner.children:
+                parent_label = owner.children['label'][1].entry.get_text().strip()
+            elif owner.row_key_entry is not None:
+                role_id = owner.row_key_entry.get_text().strip()
+                if isinstance(self.roles, dict) and role_id in self.roles:
+                    parent_label = self.roles[role_id].get('name', role_id)
+                else:
+                    parent_label = role_id
+        field_title = caption(leaf) if leaf else 'Value'
+        if root == 'axes' and parent_label:
+            suffix = {'start': 'start', 'stop': 'stop', 'step': 'step', 'values': 'point'}.get(leaf, field_title.lower())
+            display = f'{parent_label} {suffix}'
+        elif root == 'limits' and parent_label:
+            display = f'{parent_label} {leaf} limit'
+        elif root in ('setup', 'before_point') and self.parent_form and 'role' in self.parent_form.children:
+            role_id = self.parent_form.children['role'][1].entry.get_text().strip()
+            ctrl = self.parent_form.children['control'][1].entry.get_active_id() or 'value'
+            role_name = self.roles.get(role_id, {}).get('name', role_id) if isinstance(self.roles, dict) else role_id
+            display = f'{role_name} {ctrl.replace("_", " ")}'.strip()
+        elif parent_label and leaf in ('level', 'points', 'window_s', 'pretrigger', 'timeout_s'):
+            display = f'{parent_label} {field_title.lower()}'
+        else:
+            display = field_title
+        key = slugify_identifier(display, fallback='input_value')
+        if self.builder:
+            key = self.builder.unique_parameter_key(key)
+        integer_field = leaf in ('samples', 'repeat', 'points')
+        raw = self.entry.get_text().strip()
+        default = 1 if integer_field else 1.0
+        try:
+            parsed = json.loads(raw)
+            if not isinstance(parsed, bool) and isinstance(parsed, (int, float)) and math.isfinite(parsed):
+                default = int(round(parsed)) if integer_field else float(parsed)
+        except ValueError:
+            if self.builder:
+                state, _ = self.builder.evaluate_expression_preview(raw, self.expression_scope(), unit=unit)
+                if state == 'ok':
+                    val = self.builder.evaluate_expression_number(raw, self.expression_scope())
+                    if val is not None:
+                        default = int(round(val)) if integer_field else float(val)
+        if integer_field:
+            default = max(1, int(default))
+            minimum = 1
+            maximum = max(100, default * 2)
+            step = 1
+        else:
+            minimum = 0.0 if default >= 0 else float(math.floor(default * 2))
+            if default == 0:
+                maximum = 100.0
+            elif default > 0:
+                maximum = float(max(default * 2.0, default + 10.0))
+            else:
+                maximum = max(0.0, float(abs(default)))
+            step = 1.0 if float(default).is_integer() and abs(default) >= 1 else 0.1
+        return dict(
+            key=key,
+            label=display,
+            unit=unit,
+            default=default,
+            min=minimum,
+            max=maximum,
+            step=step,
+            type='integer' if integer_field else 'number',
+        )
+
+    def insert_token(self, token):
+        text = self.entry.get_text()
+        has_sel, start, end = self.entry.get_selection_bounds()
+        if has_sel:
+            new_text = text[:start] + token + text[end:]
+            cursor = start + len(token)
+        elif is_plain_literal(text):
+            new_text = token
+            cursor = len(token)
+        else:
+            pos = self.entry.get_position()
+            new_text = text[:pos] + token + text[pos:]
+            cursor = pos + len(token)
+        self.entry.set_text(new_text)
+        self.entry.set_position(cursor)
+        self.entry.grab_focus()
+
+    def wrap_with_function(self, func_name, second_arg=None):
+        current = self.entry.get_text().strip()
+        has_value = bool(current) and current != 'null'
+        if second_arg is not None:
+            if has_value:
+                new_text = f'{func_name}({current}, {second_arg})'
+                self.entry.set_text(new_text)
+                self.entry.set_position(len(new_text))
+            else:
+                new_text = f'{func_name}(0, {second_arg})'
+                self.entry.set_text(new_text)
+                self.entry.select_region(len(func_name) + 1, len(func_name) + 2)
+        elif func_name == 'abs':
+            arg = current if has_value else 'x'
+            new_text = f'abs({arg})'
+            self.entry.set_text(new_text)
+            if not has_value:
+                self.entry.select_region(4, 5)
+            else:
+                self.entry.set_position(len(new_text))
+        elif func_name == 'if':
+            arg = current if has_value else 'a'
+            new_text = f'{arg} if cond else 0'
+            self.entry.set_text(new_text)
+            cond_start = len(arg) + 4
+            self.entry.select_region(cond_start, cond_start + 4)
+        else:
+            if has_value:
+                new_text = f'{func_name}({current}, )'
+                self.entry.set_text(new_text)
+                self.entry.set_position(len(new_text) - 1)
+            else:
+                new_text = f'{func_name}(a, b)'
+                self.entry.set_text(new_text)
+                self.entry.select_region(len(func_name) + 1, len(func_name) + 2)
+        self.entry.grab_focus()
+
+    def _on_expression_changed(self, *_):
+        if self.builder and not getattr(self.builder, '_building', False):
+            self.refresh_preview()
+            self.builder.refresh_parameter_usage()
+
+    def refresh_preview(self):
+        if not self.is_expression or not hasattr(self, 'preview_label'):
+            return
+        text = self.entry.get_text().strip()
+        if is_plain_literal(text):
+            self.fx_button.remove_css_class('fx-button-active')
+            self.preview_label.set_visible(False)
+            return
+        self.fx_button.add_css_class('fx-button-active')
+        if not self.builder:
+            self.preview_label.set_visible(False)
+            return
+        state, message = self.builder.evaluate_expression_preview(text, self.expression_scope(), unit=self.inferred_unit())
+        for cls in ('fx-preview-ok', 'fx-preview-dynamic', 'fx-preview-error'):
+            self.preview_label.remove_css_class(cls)
+        self.preview_label.add_css_class('fx-preview-' + state)
+        self.preview_label.set_text(message)
+        self.preview_label.set_visible(bool(message))
+
+    def _populate_fx_popover(self, *_):
+        if not self.builder:
+            return
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=140)
+        picker_root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        picker_root.set_size_request(390, -1)
+
+        header = Gtk.Box(spacing=8)
+        title_lbl = label('Use Dynamic Value', 'device-title')
+        title_lbl.set_hexpand(True)
+        header.append(title_lbl)
+        create_btn = Gtk.Button(label='+ New input…', css_classes=['fx-create-btn'],
+                                tooltip_text='Create a new adjustable input from this field and link it here')
+        create_btn.connect('clicked', lambda *_: stack.set_visible_child_name('create'))
+        header.append(create_btn)
+        picker_root.append(header)
+
+        ctx = self.builder.expression_context()
+        scope = self.expression_scope()
+
+        search = Gtk.SearchEntry(placeholder_text='Filter inputs, capabilities, or formulas…')
+        picker_root.append(search)
+
+        filter_bar = Gtk.Box(spacing=6)
+        active_tab = {'id': 'all'}
+        tab_buttons = {}
+        tabs = [('all', 'All'), ('inputs', f"Inputs ({len(ctx['parameters'])})")]
+        if ctx['cap_specs']:
+            tabs.append(('equipment', f"Equipment ({len(ctx['cap_specs'])})"))
+        if scope in ('axes', 'measured', 'full') and (ctx['axes'] or scope in ('measured', 'full')):
+            tabs.append(('metrics', 'Data'))
+        tabs.append(('formulas', 'Formulas'))
+
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=340,
+                                    propagate_natural_height=True)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scroll.set_child(content)
+
+        def pick_token(token):
+            self.fx_popover.popdown()
+            self.insert_token(token)
+
+        def pick_wrap(func, arg=None):
+            self.fx_popover.popdown()
+            self.wrap_with_function(func, arg)
+
+        sections = []  # (category, heading_widget, extra_widgets, [(search_blob, widget), ...])
+
+        # 1. Instrument capabilities (shown prominently near the top if user searches or filters)
+        # Keep Adjustable inputs first under All, with Equipment directly switchable in 1 click.
+        input_items = []
+        input_heading = label('Adjustable inputs', 'fx-section-title')
+        input_empty = label('No adjustable inputs yet — click + New input… above.', 'gate-caption')
+        content.append(input_heading)
+        if ctx['parameters']:
+            for key, meta in ctx['parameters'].items():
+                btn = Gtk.Button(css_classes=['fx-item'])
+                row = Gtk.Box(spacing=8)
+                left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
+                left.append(label(meta.get('label') or key))
+                unit = meta.get('unit', '')
+                sub = f"Starts at {meta.get('default', '?')}{' ' + unit if unit else ''} · range {meta.get('min', '?')}–{meta.get('max', '?')}"
+                left.append(label(sub, 'gate-caption'))
+                row.append(left)
+                code = Gtk.Label(label=key, css_classes=['fx-code'], valign=Gtk.Align.CENTER)
+                row.append(code)
+                btn.set_child(row)
+                btn.connect('clicked', lambda _, token=key: pick_token(token))
+                content.append(btn)
+                input_items.append((f"{key} {meta.get('label', '')} {unit}".lower(), btn))
+            input_empty.set_visible(False)
+        else:
+            content.append(input_empty)
+        sections.append(('inputs', input_heading, [input_empty] if not ctx['parameters'] else [], input_items))
+
+        # 2. Instrument capabilities
+        cap_specs = ctx['cap_specs']
+        cap_values = ctx['cap_values']
+        if cap_specs:
+            cap_heading = label('Instrument capabilities', 'fx-section-title')
+            cap_note = label('Values resolve automatically from whichever equipment is bound.', 'gate-caption')
+            content.append(cap_heading)
+            cap_extras = []
+            if not cap_values:
+                content.append(cap_note)
+                cap_extras.append(cap_note)
+            cap_items = []
+            for key, (display, unit, _role, prop) in cap_specs.items():
+                item_row = Gtk.Box(spacing=6)
+                btn = Gtk.Button(css_classes=['fx-item'], hexpand=True)
+                inner = Gtk.Box(spacing=8)
+                left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+                left.append(label(display))
+                code_lbl = Gtk.Label(label=key, xalign=0, css_classes=['fx-code'])
+                code_lbl.set_halign(Gtk.Align.START)
+                left.append(code_lbl)
+                inner.append(left)
+                if key in cap_values:
+                    val_text = f"{cap_values[key]:g}{' ' + unit if unit else ''}"
+                    pill = Gtk.Label(label=val_text, css_classes=['gate-pill', 'gate-pill-good'], valign=Gtk.Align.CENTER)
+                else:
+                    pill = Gtk.Label(label='from device', css_classes=['gate-pill', 'gate-pill-muted'], valign=Gtk.Align.CENTER)
+                inner.append(pill)
+                btn.set_child(inner)
+                btn.connect('clicked', lambda _, token=key: pick_token(token))
+                item_row.append(btn)
+                if prop.startswith('max_'):
+                    cap_btn = Gtk.Button(label='min(…)', css_classes=['fx-cap-btn'], valign=Gtk.Align.CENTER,
+                                         tooltip_text=f'Cap current value at {key} using min(value, {key})')
+                    cap_btn.connect('clicked', lambda _, token=key: pick_wrap('min', token))
+                    item_row.append(cap_btn)
+                elif prop.startswith('min_'):
+                    floor_btn = Gtk.Button(label='max(…)', css_classes=['fx-cap-btn'], valign=Gtk.Align.CENTER,
+                                           tooltip_text=f'Floor current value at {key} using max(value, {key})')
+                    floor_btn.connect('clicked', lambda _, token=key: pick_wrap('max', token))
+                    item_row.append(floor_btn)
+                content.append(item_row)
+                cap_items.append((f"{key} {display} {unit}".lower(), item_row))
+            sections.append(('equipment', cap_heading, cap_extras, cap_items))
+
+        # 3. Sweep axes & measurements (when in scope)
+        if scope in ('axes', 'measured', 'full'):
+            metric_items = []
+            if ctx['axes']:
+                axes_heading = label('Sweep axes', 'fx-section-title')
+                content.append(axes_heading)
+                axis_rows = []
+                for axis_id, (display, unit) in ctx['axes'].items():
+                    btn = Gtk.Button(css_classes=['fx-item'])
+                    row = Gtk.Box(spacing=8)
+                    lbl = label(display + (f' ({unit})' if unit else ''))
+                    lbl.set_hexpand(True)
+                    row.append(lbl)
+                    row.append(Gtk.Label(label=axis_id, css_classes=['fx-code'], valign=Gtk.Align.CENTER))
+                    btn.set_child(row)
+                    btn.connect('clicked', lambda _, token=axis_id: pick_token(token))
+                    content.append(btn)
+                    axis_rows.append((f"{axis_id} {display} {unit}".lower(), btn))
+                sections.append(('metrics', axes_heading, [], axis_rows))
+            if scope in ('measured', 'full'):
+                available_metrics = dict(ctx['measured'])
+                if scope == 'full':
+                    available_metrics.update(ctx['derived'])
+                if available_metrics:
+                    meas_heading = label('Measurements & calculations', 'fx-section-title')
+                    content.append(meas_heading)
+                    for key, (display, unit) in available_metrics.items():
+                        btn = Gtk.Button(css_classes=['fx-item'])
+                        row = Gtk.Box(spacing=8)
+                        lbl = label(display + (f' ({unit})' if unit else ''))
+                        lbl.set_hexpand(True)
+                        row.append(lbl)
+                        row.append(Gtk.Label(label=key, css_classes=['fx-code'], valign=Gtk.Align.CENTER))
+                        btn.set_child(row)
+                        btn.connect('clicked', lambda _, token=key: pick_token(token))
+                        content.append(btn)
+                        metric_items.append((f"{key} {display} {unit}".lower(), btn))
+                    sections.append(('metrics', meas_heading, [], metric_items))
+
+        # 4. Formula helpers
+        helper_heading = label('Formula helpers', 'fx-section-title')
+        content.append(helper_heading)
+        helper_items = []
+        for func_name, title, syntax, tip in FORMULA_HELPERS:
+            btn = Gtk.Button(css_classes=['fx-item'], tooltip_text=tip)
+            row = Gtk.Box(spacing=8)
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
+            left.append(label(title))
+            left.append(label(tip, 'gate-caption'))
+            row.append(left)
+            row.append(Gtk.Label(label=syntax, css_classes=['fx-code'], valign=Gtk.Align.CENTER))
+            btn.set_child(row)
+            btn.connect('clicked', lambda _, fn=func_name: pick_wrap(fn))
+            content.append(btn)
+            helper_items.append((f"{func_name} {title} {syntax} {tip}".lower(), btn))
+        sections.append(('formulas', helper_heading, [], helper_items))
+
+        no_match = label('No matching values.', 'gate-caption')
+        no_match.set_visible(False)
+        content.append(no_match)
+
+        def apply_filter(*_):
+            query = search.get_text().strip().lower()
+            tab = active_tab['id']
+            any_visible = False
+            for cat, heading_widget, extras, items in sections:
+                cat_allowed = (tab == 'all' or tab == cat)
+                if not items:
+                    show_empty = cat_allowed and not query and bool(extras)
+                    heading_widget.set_visible(show_empty)
+                    for w in extras:
+                        w.set_visible(show_empty)
+                    any_visible |= show_empty
+                    continue
+                shown = 0
+                for blob, widget in items:
+                    match = cat_allowed and (not query or query in blob)
+                    widget.set_visible(match)
+                    if match:
+                        shown += 1
+                heading_widget.set_visible(shown > 0)
+                for w in extras:
+                    w.set_visible(shown > 0)
+                any_visible |= shown > 0
+            no_match.set_visible(not any_visible)
+
+        def select_tab(tab_id):
+            active_tab['id'] = tab_id
+            for key, btn in tab_buttons.items():
+                if key == tab_id:
+                    btn.add_css_class('fx-tab-active')
+                else:
+                    btn.remove_css_class('fx-tab-active')
+            apply_filter()
+
+        for tab_id, tab_label in tabs:
+            btn = Gtk.Button(label=tab_label, css_classes=['fx-tab'])
+            btn.connect('clicked', lambda _, tid=tab_id: select_tab(tid))
+            filter_bar.append(btn)
+            tab_buttons[tab_id] = btn
+        picker_root.append(filter_bar)
+        picker_root.append(scroll)
+        search.connect('search-changed', apply_filter)
+        select_tab('all')
+
+        # Page 2: Inline "Create Adjustable Input" form
+        create_root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        create_root.set_size_request(370, -1)
+        top_bar = Gtk.Box(spacing=8)
+        back_btn = Gtk.Button(label='← Back', css_classes=['flat'])
+        back_btn.connect('clicked', lambda *_: stack.set_visible_child_name('picker'))
+        top_bar.append(back_btn)
+        top_bar.append(label('New Adjustable Input', 'device-title'))
+        create_root.append(top_bar)
+        create_root.append(label('Creates a reusable input on the Adjustable inputs page and links this field to it.', 'gate-caption'))
+
+        defaults = self.parameterize_defaults()
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        label_entry = Gtk.Entry(text=defaults['label'], hexpand=True)
+        key_entry = Gtk.Entry(text=defaults['key'], hexpand=True, css_classes=['gate-mono'])
+        unit_entry = Gtk.Entry(text=defaults['unit'], hexpand=True)
+        default_entry = Gtk.Entry(text=f"{defaults['default']:g}", hexpand=True)
+        min_entry = Gtk.Entry(text=f"{defaults['min']:g}", hexpand=True)
+        max_entry = Gtk.Entry(text=f"{defaults['max']:g}", hexpand=True)
+        step_entry = Gtk.Entry(text=f"{defaults['step']:g}", hexpand=True)
+        int_check = Gtk.CheckButton(label='Whole number only', active=defaults['type'] == 'integer')
+
+        key_edited = {'manual': False}
+        def on_label_edited(*_):
+            if not key_edited['manual']:
+                key_entry.set_text(self.builder.unique_parameter_key(slugify_identifier(label_entry.get_text())))
+        def on_key_edited(*_):
+            if key_entry.has_focus():
+                key_edited['manual'] = True
+        label_entry.connect('changed', on_label_edited)
+        key_entry.connect('changed', on_key_edited)
+
+        rows_spec = [
+            ('Display name', label_entry),
+            ('Formula name', key_entry),
+            ('Units', unit_entry),
+            ('Starting value', default_entry),
+            ('Minimum', min_entry),
+            ('Maximum', max_entry),
+            ('Step', step_entry),
+        ]
+        for idx, (title_text, widget) in enumerate(rows_spec):
+            grid.attach(label(title_text), 0, idx, 1, 1)
+            grid.attach(widget, 1, idx, 1, 1)
+        create_root.append(grid)
+        create_root.append(int_check)
+
+        create_error = label('', 'error')
+        create_error.set_visible(False)
+        create_root.append(create_error)
+
+        submit_btn = Gtk.Button(label='Create & Use Input', css_classes=['suggested-action'])
+        def do_create(*_):
+            try:
+                is_int = int_check.get_active()
+                parse_num = lambda txt, field_name: int(json.loads(txt)) if is_int and isinstance(json.loads(txt), int) and not isinstance(json.loads(txt), bool) else (
+                    float(json.loads(txt)) if not is_int and isinstance(json.loads(txt), (int, float)) and not isinstance(json.loads(txt), bool) else
+                    (_ for _ in ()).throw(ValueError(f'{field_name} must be a {"whole number" if is_int else "number"}'))
+                )
+                d_val = parse_num(default_entry.get_text().strip(), 'Starting value')
+                lo_val = parse_num(min_entry.get_text().strip(), 'Minimum')
+                hi_val = parse_num(max_entry.get_text().strip(), 'Maximum')
+                st_val = parse_num(step_entry.get_text().strip(), 'Step')
+                self.builder.parameterize_field(
+                    self,
+                    key=key_entry.get_text().strip(),
+                    label_text=label_entry.get_text().strip(),
+                    unit=unit_entry.get_text().strip(),
+                    default=d_val,
+                    minimum=lo_val,
+                    maximum=hi_val,
+                    step=st_val,
+                    value_type='integer' if is_int else 'number',
+                )
+                self.fx_popover.popdown()
+                self.entry.grab_focus()
+            except (ValueError, TypeError) as exc:
+                create_error.set_text(str(exc))
+                create_error.set_visible(True)
+
+        submit_btn.connect('clicked', do_create)
+        for entry in (label_entry, key_entry, unit_entry, default_entry, min_entry, max_entry, step_entry):
+            entry.connect('activate', do_create)
+        create_root.append(submit_btn)
+
+        stack.add_named(picker_root, 'picker')
+        stack.add_named(create_root, 'create')
+        stack.set_visible_child_name('picker')
+        self.fx_popover.set_child(stack)
 
     def item_schema(self):
         return self.schema.get('items', self.schema.get('additionalProperties', {}))
@@ -276,6 +898,9 @@ class FormValue(Gtk.Box):
                     field.entry.set_text(next(iter(self.roles)))
         changed()
         enabled.connect('toggled', changed)
+        for child in list(direct_children(self)):
+            if isinstance(child, Gtk.Expander) and child.get_child() and child.get_child().get_first_child() is None:
+                self.remove(child)
         self.drive_toggle = enabled
 
     def new_key(self):
@@ -314,10 +939,16 @@ class FormValue(Gtk.Box):
         row.append(header)
         expander = Gtk.Expander(hexpand=True, expanded=expanded)
         heading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        title_row = Gtk.Box(spacing=8)
         title = label('')
         title.add_css_class('heading')
+        title_row.append(title)
+        pill_style = 'gate-pill-teal' if self.name == 'parameters' else 'gate-pill-muted'
+        code_pill = Gtk.Label(label='', css_classes=['gate-pill', pill_style, 'gate-mono'],
+                              valign=Gtk.Align.CENTER, visible=False)
+        title_row.append(code_pill)
         detail = label('', 'dim-label')
-        heading.append(title)
+        heading.append(title_row)
         heading.append(detail)
         expander.set_label_widget(heading)
         header.append(expander)
@@ -333,7 +964,10 @@ class FormValue(Gtk.Box):
             key_row.append(key_label)
             key_row.append(key_entry)
             body.append(key_row)
-        field = FormValue(self.item_schema(), value, 'role' if self.name == 'outputs' else 'column' if self.name == 'columns' else '', roles=self.roles)
+        child_name = 'role' if self.name == 'outputs' else 'column' if self.name == 'columns' else ''
+        field = FormValue(self.item_schema(), value, child_name, roles=self.roles,
+                          builder=self.builder, path=self.path, parent_form=self)
+        field.row_key_entry = key_entry
         item = (row, key_entry, field)
         for icon, tooltip, callback in [('go-up-symbolic', 'Move earlier', lambda *_: self.move(item, -1)),
                                         ('go-down-symbolic', 'Move later', lambda *_: self.move(item, 1)),
@@ -348,27 +982,37 @@ class FormValue(Gtk.Box):
         row.append(body)
         body.set_visible(expanded)
         expander.connect('notify::expanded', lambda widget, *_: body.set_visible(widget.get_expanded()))
-        def summary(*_):
-            if hasattr(self, 'on_edit'):
+        def summary(*_, notify=True):
+            if notify and hasattr(self, 'on_edit'):
                 self.on_edit()
             try:
                 current = field.value()
                 if isinstance(current, dict):
                     title.set_text(current.get('title') or current.get('label') or
                                    (key_entry.get_text() if key_entry else caption(self.name)))
+                    formula_name = key_entry.get_text().strip() if key_entry else current.get('id', '')
+                    show_pill = bool(formula_name) and self.name in ('parameters', 'axes', 'measurements', 'derived', 'secondary_measurements', 'waveforms')
+                    code_pill.set_text(formula_name)
+                    code_pill.set_visible(show_pill)
                     if self.name == 'plots':
                         names = getattr(self, 'display_names', {})
                         text = f"{caption(current.get('kind', 'line'))} · {names.get(current.get('y'), current.get('y')) or 'Choose a result'} vs {names.get(current.get('x'), current.get('x')) or 'Choose an axis'}"
                     elif self.name == 'parameters':
-                        text = f"Starts at {current['default']} {current['unit']} · range {current['min']}–{current['max']}"
+                        unit = (' ' + current['unit']) if current.get('unit') else ''
+                        usage = getattr(self, 'usage_counts', {}).get(formula_name, 0)
+                        usage_text = (f'used in {usage} field' + ('' if usage == 1 else 's')
+                                      if usage else 'unused — click fx in any field to reference')
+                        text = f"Starts at {current['default']}{unit} · range {current['min']}–{current['max']} · {usage_text}"
                     elif self.name == 'axes':
-                        text = (f"{current.get('start', '?')} → {current.get('stop', '?')} {current.get('unit', '')}" if 'values' not in current
+                        unit = (' ' + current['unit']) if current.get('unit') else ''
+                        text = (f"{current.get('start', '?')} → {current.get('stop', '?')}{unit}" if 'values' not in current
                                 else f"{len(current['values'])} specific points")
                     else:
                         text = ' · '.join(str(current[k]) for k in ('role', 'quantity', 'channel', 'expression', 'control') if k in current)
                     detail.set_text(text)
                     detail.set_visible(bool(text))
                 else:
+                    code_pill.set_visible(False)
                     title.set_text(str(current) or 'Choose a value')
                     detail.set_visible(False)
             except ValueError:
@@ -385,12 +1029,19 @@ class FormValue(Gtk.Box):
         watch(body)
         summary()
         self.rows.append(item)
+        self.row_summaries[id(item)] = lambda: summary(notify=False)
         self.items.append(row)
         if hasattr(self, 'empty'):
             self.empty.set_visible(False)
         if hasattr(self, 'on_added'):
             self.on_added()
         return field
+
+    def refresh_row_summaries(self):
+        for item in self.rows:
+            callback = self.row_summaries.get(id(item))
+            if callback:
+                callback()
 
     def move(self, item, delta):
         old = self.rows.index(item)
@@ -472,10 +1123,13 @@ class FormValue(Gtk.Box):
 
 
 class TestBuilder(Gtk.Box):
-    def __init__(self, spec, roles=()):
+    def __init__(self, spec, roles=(), devices=None):
         global _CSS_LOADED
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.roles = roles
+        self.devices = devices or {}
+        self._building = False
+        self._refreshing_usage = False
         self.add_css_class('test-builder')
         if not _CSS_LOADED and Gdk.Display.get_default():
             provider = Gtk.CssProvider()
@@ -485,7 +1139,7 @@ class TestBuilder(Gtk.Box):
             _CSS_LOADED = True
         self.tabs = Gtk.Notebook(vexpand=True)
         self.append(self.tabs)
-        self.tabs.connect('switch-page', lambda *_: self.update_suggestions())
+        self.tabs.connect('switch-page', lambda *_: (self.update_suggestions(), self.refresh_expressions()))
         self.error = Gtk.Label(xalign=0, wrap=True, hexpand=True)
         self.error.add_css_class('error')
         review = Gtk.Box(spacing=12, css_classes=['builder-footer'])
@@ -505,43 +1159,49 @@ class TestBuilder(Gtk.Box):
     def set_spec(self, spec):
         if not isinstance(spec, dict):
             raise ValueError('A test specification must be a JSON object')
-        forms = {}
-        for title, keys in [('Testing', set(SCHEMA['properties']) - PRESENTATION - {'schema_version'}),
-                            ('Output visualization', PRESENTATION)]:
-            schema = dict(type='object', properties={key: value for key, value in SCHEMA['properties'].items() if key in keys},
-                          required=[key for key in SCHEMA['required'] if key in keys])
-            form = FormValue(schema, {key: value for key, value in spec.items() if key in keys}, roles=self.roles)
-            forms[title] = form
-        # Build first so a malformed import leaves the existing form intact.
-        self.original = copy.deepcopy(spec)
-        if self.raw.get_parent():
-            self.raw.get_parent().set_child(None)
-        while self.tabs.get_n_pages():
-            self.tabs.remove_page(0)
-        self.forms = forms
-        self.navigation = {}
-        self.nav_counts = {}
-        for title, form in forms.items():
-            content = self.workflow(title, form)
-            self.tabs.append_page(content, Gtk.Label(label=title))
-        advanced = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        bar_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=['builder-json-bar'])
-        bar_wrap.append(label('Load JSON to update the visual forms. Refresh JSON to copy current form edits here.', 'dim-label'))
-        bar = Gtk.Box(spacing=8)
-        for text, callback in [('Load JSON into builder', self.load_json), ('Refresh JSON from builder', self.refresh_json)]:
-            button = Gtk.Button(label=text)
-            button.connect('clicked', callback)
-            bar.append(button)
-        bar_wrap.append(bar)
-        advanced.append(bar_wrap)
-        scroll = Gtk.ScrolledWindow(min_content_height=300, vexpand=True, css_classes=['builder-json-frame'])
-        scroll.set_child(self.raw)
-        advanced.append(scroll)
-        self.tabs.append_page(advanced, Gtk.Label(label='Advanced JSON'))
-        self.raw.get_buffer().set_text(json.dumps(spec, indent=2))
-        self.raw_dirty = False
-        self.error.set_text('')
+        self._building = True
+        try:
+            forms = {}
+            for title, keys in [('Testing', set(SCHEMA['properties']) - PRESENTATION - {'schema_version'}),
+                                ('Output visualization', PRESENTATION)]:
+                schema = dict(type='object', properties={key: value for key, value in SCHEMA['properties'].items() if key in keys},
+                              required=[key for key in SCHEMA['required'] if key in keys])
+                form = FormValue(schema, {key: value for key, value in spec.items() if key in keys},
+                                 roles=self.roles, builder=self, path=())
+                forms[title] = form
+            # Build first so a malformed import leaves the existing form intact.
+            self.original = copy.deepcopy(spec)
+            if self.raw.get_parent():
+                self.raw.get_parent().set_child(None)
+            while self.tabs.get_n_pages():
+                self.tabs.remove_page(0)
+            self.forms = forms
+            self.navigation = {}
+            self.nav_counts = {}
+            for title, form in forms.items():
+                content = self.workflow(title, form)
+                self.tabs.append_page(content, Gtk.Label(label=title))
+            advanced = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            bar_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=['builder-json-bar'])
+            bar_wrap.append(label('Load JSON to update the visual forms. Refresh JSON to copy current form edits here.', 'dim-label'))
+            bar = Gtk.Box(spacing=8)
+            for text, callback in [('Load JSON into builder', self.load_json), ('Refresh JSON from builder', self.refresh_json)]:
+                button = Gtk.Button(label=text)
+                button.connect('clicked', callback)
+                bar.append(button)
+            bar_wrap.append(bar)
+            advanced.append(bar_wrap)
+            scroll = Gtk.ScrolledWindow(min_content_height=300, vexpand=True, css_classes=['builder-json-frame'])
+            scroll.set_child(self.raw)
+            advanced.append(scroll)
+            self.tabs.append_page(advanced, Gtk.Label(label='Advanced JSON'))
+            self.raw.get_buffer().set_text(json.dumps(spec, indent=2))
+            self.raw_dirty = False
+            self.error.set_text('')
+        finally:
+            self._building = False
         self.update_suggestions()
+        self.refresh_expressions()
         self.update_preview()
         self.update_nav_counts()
 
@@ -549,11 +1209,11 @@ class TestBuilder(Gtk.Box):
         if title == 'Testing':
             steps = [
                 ('About this test', 'Give the test a name and describe what you want to learn.', ('label', 'description')),
-                ('Adjustable inputs', 'Values you can change before each run. Use their formula names in sweeps and calculations.', ('parameters',)),
-                ('Sweep', 'Choose what changes between measurement points. Sweeps run in the order shown; the first is the outer loop.', ('axes',)),
-                ('Equipment controls', 'Set up the bench, choose which outputs to enable, and declare their operating limits. Outputs still require confirmation before a run.', ('outputs', 'limits', 'setup', 'before_point')),
+                ('Adjustable inputs', 'Values you can adjust before each run. Click the fx button beside any sweep, limit, setup, or formula field to reference an input — or parameterize a field directly.', ('parameters',)),
+                ('Sweep', 'Choose what changes between measurement points. Click fx beside From, To, or Increment to use adjustable inputs, instrument limits (like supply.max_voltage), or formulas like min(60, supply.max_voltage).', ('axes',)),
+                ('Equipment controls', 'Set up the bench, choose which outputs to enable, and declare their operating limits. Click fx on any value or limit to bind it to inputs or driver limits.', ('outputs', 'limits', 'setup', 'before_point')),
                 ('Measurements', 'Choose what to read from each equipment role. Adding a measurement does not change an instrument’s front-panel function.', ('measurements', 'acquisition')),
-                ('Calculations', 'Turn readings into results with formulas, or combine sweep points into grouped results.', ('derived', 'reduce')),
+                ('Calculations', 'Turn readings into results with formulas, or combine sweep points into grouped results. Click fx to insert measurements, inputs, or formula helpers.', ('derived', 'reduce')),
                 ('Stop conditions', 'Checks stop a test on failure. An early-stop condition ends it successfully when the target is reached.', ('checks', 'stop_when')),
                 ('Extra observations', 'Optional temperature readings and waveform captures alongside the main measurements.', ('secondary_measurements', 'waveforms')),
             ]
@@ -624,13 +1284,256 @@ class TestBuilder(Gtk.Box):
         def selected(_, row):
             if row:
                 stack.set_visible_child_name(row.page_name)
-                self.update_suggestions()
-                self.update_nav_counts()
-                if hasattr(self, 'preview'):
-                    self.update_preview()
+                if not self._building:
+                    self.update_suggestions()
+                    self.refresh_expressions()
+                    self.update_nav_counts()
+                    if hasattr(self, 'preview'):
+                        self.update_preview()
         nav.connect('row-selected', selected)
         nav.select_row(nav.get_row_at_index(0))
         return root
+
+    def _safe_spec(self):
+        try:
+            return self.form_spec()
+        except ValueError:
+            # Read partial entries safely so fx picker and previews stay responsive mid-edit.
+            spec = copy.deepcopy(getattr(self, 'original', {}))
+            testing = getattr(self, 'forms', {}).get('Testing')
+            if not testing:
+                return spec
+            for key in ('parameters', 'axes', 'measurements', 'secondary_measurements', 'derived', 'waveforms'):
+                if key not in testing.children:
+                    continue
+                toggle, field = testing.children[key]
+                if toggle is not None and not toggle.get_active():
+                    spec.pop(key, None)
+                    continue
+                if field.kind == 'object':
+                    collected = {}
+                    for _, entry, child in field.rows:
+                        name = entry.get_text().strip()
+                        if not name:
+                            continue
+                        try:
+                            collected[name] = child.value()
+                        except ValueError:
+                            collected[name] = {k: f.entry.get_text() for k, (_, f) in child.children.items() if hasattr(f, 'entry') and isinstance(f.entry, Gtk.Entry)}
+                    spec[key] = collected
+                elif field.kind == 'array':
+                    collected = []
+                    for _, _, child in field.rows:
+                        try:
+                            collected.append(child.value())
+                        except ValueError:
+                            pass
+                    spec[key] = collected
+            return spec
+
+    def expression_context(self):
+        spec = self._safe_spec()
+        params = spec.get('parameters', {}) if isinstance(spec.get('parameters'), dict) else {}
+        param_vals = {}
+        for key, meta in params.items():
+            if isinstance(meta, dict):
+                default = meta.get('default')
+                if not isinstance(default, bool) and isinstance(default, (int, float)) and math.isfinite(default):
+                    param_vals[key] = float(default)
+        cap_specs = role_capability_specs(self.roles)
+        cap_values = role_capability_values(self.devices)
+        axes = {}
+        axis_first = {}
+        base_eval = dict(cap_values, **param_vals)
+        base_allowed = set(base_eval) | set(cap_specs)
+        for axis in spec.get('axes', []):
+            if not isinstance(axis, dict):
+                continue
+            axis_id = axis.get('id', '').strip() if isinstance(axis.get('id'), str) else ''
+            if not axis_id:
+                continue
+            axes[axis_id] = (axis.get('label') or axis_id, axis.get('unit', ''))
+            first_expr = axis['values'][0] if axis.get('values') else axis.get('start')
+            if first_expr is not None:
+                try:
+                    val = Expression(first_expr, base_allowed).evaluate(base_eval)
+                    if not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val):
+                        axis_first[axis_id] = float(val)
+                except ValueError:
+                    pass
+        measured = dict(BASE_METRICS)
+        for section in ('measurements', 'secondary_measurements'):
+            for key, meta in (spec.get(section) or {}).items():
+                if isinstance(meta, dict):
+                    measured[key] = (meta.get('label') or key, meta.get('unit', ''))
+        derived = {}
+        for key, meta in (spec.get('derived') or {}).items():
+            if isinstance(meta, dict):
+                derived[key] = (meta.get('label') or key, meta.get('unit', ''))
+        derived.update(waveform_columns(spec))
+        return dict(
+            parameters=params,
+            param_values=param_vals,
+            cap_specs=cap_specs,
+            cap_values=cap_values,
+            axes=axes,
+            axis_first=axis_first,
+            measured=measured,
+            derived=derived,
+        )
+
+    def evaluate_expression_number(self, text, scope='base'):
+        ctx = self.expression_context()
+        base_names = set(ctx['parameters']) | set(ctx['cap_specs'])
+        allowed = set(base_names)
+        eval_values = dict(ctx['cap_values'], **ctx['param_values'])
+        if scope in ('axes', 'measured', 'full'):
+            allowed |= set(ctx['axes'])
+            eval_values.update(ctx['axis_first'])
+        try:
+            value = Expression(text, allowed).evaluate(eval_values)
+        except ValueError:
+            return None
+        if not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value):
+            return float(value)
+        return None
+
+    def evaluate_expression_preview(self, text, scope='base', unit=''):
+        ctx = self.expression_context()
+        base_names = set(ctx['parameters']) | set(ctx['cap_specs'])
+        axis_names = set(ctx['axes'])
+        measured_names = set(ctx['measured'])
+        derived_names = set(ctx['derived'])
+        if scope == 'base':
+            allowed = base_names
+        elif scope == 'axes':
+            allowed = base_names | axis_names
+        elif scope == 'measured':
+            allowed = base_names | axis_names | measured_names
+        else:
+            allowed = base_names | axis_names | measured_names | derived_names
+        try:
+            compiled = Expression(text, allowed)
+        except ValueError as exc:
+            return 'error', '⚠ ' + str(exc)
+        runtime_refs = sorted(compiled.names & (measured_names | derived_names))
+        if runtime_refs:
+            shown = ', '.join(runtime_refs[:4]) + ('…' if len(runtime_refs) > 4 else '')
+            return 'dynamic', 'Live formula · uses ' + shown
+        eval_values = dict(ctx['cap_values'], **ctx['param_values'])
+        if scope != 'base':
+            eval_values.update(ctx['axis_first'])
+        value = compiled.evaluate(eval_values)
+        if isinstance(value, bool):
+            return 'ok', '= ' + ('true' if value else 'false')
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            suffix = (' ' + unit) if unit else ''
+            used_bound_caps = compiled.names & set(ctx['cap_values'])
+            note = '  (from bound equipment)' if used_bound_caps else ''
+            return 'ok', f'= {value:.6g}{suffix}{note}'
+        missing_caps = sorted(name for name in compiled.names if name in ctx['cap_specs'] and name not in ctx['cap_values'])
+        if missing_caps:
+            return 'dynamic', 'Dynamic · resolves ' + ', '.join(missing_caps) + ' from bound equipment'
+        missing_axes = sorted(name for name in compiled.names if name in axis_names and name not in eval_values)
+        if missing_axes:
+            return 'dynamic', 'Per sweep point · uses ' + ', '.join(missing_axes)
+        return 'error', '⚠ Cannot evaluate at current starting values'
+
+    def unique_parameter_key(self, base):
+        ctx = self.expression_context()
+        used = (set(ctx['parameters']) | set(ctx['axes']) | set(ctx['measured']) |
+                set(ctx['derived']) | {'quality', 'secondary_quality'} | RESERVED)
+        candidate = slugify_identifier(base)
+        if candidate not in used:
+            return candidate
+        index = 2
+        while f'{candidate}_{index}' in used:
+            index += 1
+        return f'{candidate}_{index}'
+
+    def parameterize_field(self, field, key=None, label_text=None, unit=None,
+                           default=None, minimum=None, maximum=None, step=None, value_type=None):
+        defaults = field.parameterize_defaults()
+        key = defaults['key'] if key is None else key.strip()
+        label_text = defaults['label'] if label_text is None else label_text.strip()
+        unit = defaults['unit'] if unit is None else unit.strip()
+        value_type = defaults['type'] if value_type is None else value_type
+        default = defaults['default'] if default is None else default
+        minimum = defaults['min'] if minimum is None else minimum
+        maximum = defaults['max'] if maximum is None else maximum
+        step = defaults['step'] if step is None else step
+        identifier(key)
+        if not label_text:
+            raise ValueError('Display name cannot be empty')
+        ctx = self.expression_context()
+        used = set(ctx['parameters']) | set(ctx['axes']) | set(ctx['measured']) | set(ctx['derived']) | {'quality', 'secondary_quality'}
+        if key in used:
+            raise ValueError(f'Formula name "{key}" is already in use')
+        if value_type not in ('number', 'integer'):
+            raise ValueError('Parameter type must be number or integer')
+        for val, fname in ((default, 'Starting value'), (minimum, 'Minimum'), (maximum, 'Maximum'), (step, 'Step')):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError(fname + ' must be finite numeric data')
+        if not minimum <= default <= maximum or step <= 0:
+            raise ValueError('Starting value must be between Minimum and Maximum, with Step > 0')
+        if value_type == 'integer' and any(int(v) != v for v in (default, minimum, maximum, step)):
+            raise ValueError('Whole-number inputs require integer values for default, range, and step')
+        if value_type == 'integer':
+            default, minimum, maximum, step = int(default), int(minimum), int(maximum), int(step)
+        params_form = self.forms['Testing'].children['parameters'][1]
+        new_param = dict(label=label_text, unit=unit, default=default, min=minimum, max=maximum, step=step, type=value_type)
+        params_form.add_row(new_param, key, expanded=False)
+        field.entry.set_text(key)
+        self.update_suggestions()
+        self.refresh_expressions()
+        self.update_nav_counts()
+        return key
+
+    def refresh_parameter_usage(self):
+        if not hasattr(self, 'forms') or self._building or self._refreshing_usage:
+            return
+        self._refreshing_usage = True
+        try:
+            testing = self.forms.get('Testing')
+            if not testing or 'parameters' not in testing.children:
+                return
+            params_form = testing.children['parameters'][1]
+            counts = {}
+            def scan(field):
+                if field.is_expression:
+                    for name in extract_expression_names(field.entry.get_text()):
+                        counts[name] = counts.get(name, 0) + 1
+                if field.kind == 'nullable_object':
+                    if field.enabled.get_active():
+                        scan(field.nested)
+                    return
+                for toggle, child in field.children.values():
+                    if toggle is None or toggle.get_active():
+                        scan(child)
+                for _, _, child in field.rows:
+                    scan(child)
+            scan(testing)
+            params_form.usage_counts = counts
+            params_form.refresh_row_summaries()
+        finally:
+            self._refreshing_usage = False
+
+    def refresh_expressions(self):
+        if not hasattr(self, 'forms') or self._building:
+            return
+        def visit(field):
+            if field.is_expression:
+                field.refresh_preview()
+            if field.kind == 'nullable_object':
+                visit(field.nested)
+                return
+            for _, child in field.children.values():
+                visit(child)
+            for _, _, child in field.rows:
+                visit(child)
+        for form in self.forms.values():
+            visit(form)
+        self.refresh_parameter_usage()
 
     def update_nav_counts(self):
         if not hasattr(self, 'nav_counts'):
@@ -671,14 +1574,16 @@ class TestBuilder(Gtk.Box):
         self.metric_labels = metrics
         def visit(field):
             field.display_names = metrics
-            field.on_added = lambda: (self.update_suggestions(), self.update_nav_counts())
-            field.on_edit = lambda: (self.update_preview(), self.update_nav_counts())
+            field.on_added = lambda: (self.update_suggestions(), self.refresh_expressions(), self.update_nav_counts())
+            field.on_edit = lambda: (self.update_preview(), self.update_nav_counts(), self.refresh_expressions())
             if field.name in ('x', 'y', 'series', 'column'):
                 field.suggest(metrics)
             elif field.name == 'role':
                 field.suggest({key: item.get('name', key) for key, item in self.roles.items()} if isinstance(self.roles, dict) else self.roles)
             elif field.name == 'quantity':
                 field.suggest(['voltage', 'current', 'temperature'])
+            if field.kind == 'nullable_object':
+                visit(field.nested)
             for _, child in field.children.values():
                 visit(child)
             for _, _, child in field.rows:
@@ -709,18 +1614,36 @@ class TestBuilder(Gtk.Box):
                 self.preview_canvas.set_paintable(None)
 
     def check_test(self, *_):
-        from gate.test_spec import validate_test, parameter_values, expand_axes
         try:
             spec, _ = validate_test(self.get_spec(), self.roles)
-            values = parameter_values(spec, {})
-            if spec['axes']:
-                count = len(expand_axes(spec, values))
-            else:
-                from gate.expressions import Expression
-                count = Expression(spec['acquisition']['repeat'], values).evaluate(values)
-            self.error.remove_css_class('error')
-            self.error.add_css_class('gate-good')
-            self.error.set_text(f"✓  Definition valid · {count} points at starting values. Equipment is checked before a run.")
+            cap_names = role_capability_names(self.roles)
+            cap_values = role_capability_values(self.devices)
+            values = dict(cap_values, **parameter_values(spec, {}))
+            allowed = set(values) | cap_names
+            unresolved_caps = set()
+            for axis in spec['axes']:
+                exprs = axis['values'] if 'values' in axis else [axis['start'], axis['stop'], axis['step']]
+                for expr in exprs:
+                    unresolved_caps |= (Expression(expr, allowed).names & cap_names) - set(cap_values)
+            if not spec['axes']:
+                unresolved_caps |= (Expression(spec['acquisition']['repeat'], allowed).names & cap_names) - set(cap_values)
+            try:
+                if spec['axes']:
+                    count = len(expand_axes(spec, values, allowed=allowed))
+                else:
+                    count = evaluate_number(spec['acquisition']['repeat'], values, 'Capture points', allowed=allowed)
+                self.error.remove_css_class('error')
+                self.error.add_css_class('gate-good')
+                source = ' (using bound equipment limits)' if cap_values else ''
+                self.error.set_text(f"✓  Definition valid · {int(count)} points at starting values{source}. Equipment is checked before a run.")
+            except ValueError as exc:
+                if unresolved_caps and 'unavailable instrument capability' in str(exc):
+                    self.error.remove_css_class('error')
+                    self.error.add_css_class('gate-good')
+                    caps_list = ', '.join(sorted(unresolved_caps))
+                    self.error.set_text(f"✓  Definition valid · uses instrument capabilities ({caps_list}) — point count resolves when equipment is bound.")
+                else:
+                    raise
         except (ValueError, TypeError) as exc:
             self.error.remove_css_class('gate-good')
             self.error.add_css_class('error')

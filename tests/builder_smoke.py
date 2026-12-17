@@ -121,3 +121,40 @@ new_parameter = params.rows[-1][2].value()
 assert new_parameter['min'] <= new_parameter['default'] <= new_parameter['max']
 assert new_parameter['step'] > 0
 print('PASS: workflow modes, card disclosure, undo, named result choices and definition check')
+
+# Dynamic fx picker helpers, instrument capability previews, and one-click parameterization.
+bound_devices = {
+    'supply': {'experiment_limits': {'voltage': [0.0, 30.0], 'current': [0.0, 5.0], 'power_w': 150.0}},
+    'load': {'experiment_limits': {'voltage': [0.0, 30.0], 'current': [0.0, 5.0], 'power_w': 150.0}},
+}
+dyn_builder = TestBuilder(load_template('efficiency'), BUCK_CONVERTER['roles'], devices=bound_devices)
+axis_form = dyn_builder.forms['Testing'].children['axes'][1].rows[0][2]
+stop_field = axis_form.children['stop'][1]
+assert stop_field.is_expression and hasattr(stop_field, 'fx_button')
+stop_field.entry.set_text('60')
+stop_field.wrap_with_function('min', 'supply.max_voltage')
+assert stop_field.entry.get_text() == 'min(60, supply.max_voltage)'
+assert '= 30 V' in stop_field.preview_label.get_text(), stop_field.preview_label.get_text()
+assert stop_field.preview_label.has_css_class('fx-preview-ok')
+dyn_builder.check_test()
+assert 'Definition valid' in dyn_builder.error.get_text(), dyn_builder.error.get_text()
+assert 'bound equipment' in dyn_builder.error.get_text(), dyn_builder.error.get_text()
+
+# Without bound devices, capability expressions remain valid and show a dynamic preview.
+unbound_builder = TestBuilder(dyn_builder.get_spec(), BUCK_CONVERTER['roles'])
+unbound_stop = unbound_builder.forms['Testing'].children['axes'][1].rows[0][2].children['stop'][1]
+assert unbound_stop.preview_label.has_css_class('fx-preview-dynamic')
+assert 'supply.max_voltage' in unbound_stop.preview_label.get_text()
+unbound_builder.check_test()
+assert 'Definition valid' in unbound_builder.error.get_text(), unbound_builder.error.get_text()
+assert 'supply.max_voltage' in unbound_builder.error.get_text(), unbound_builder.error.get_text()
+
+# One-click parameterization turns a literal field into a linked adjustable input.
+samples_field = dyn_builder.forms['Testing'].children['acquisition'][1].children['samples'][1]
+created_key = dyn_builder.parameterize_field(samples_field, key='custom_samples', label_text='Custom samples')
+assert created_key == 'custom_samples'
+assert samples_field.entry.get_text() == 'custom_samples'
+assert 'custom_samples' in dyn_builder.get_spec()['parameters']
+assert dyn_builder.forms['Testing'].children['parameters'][1].usage_counts.get('custom_samples') == 1
+validate_test(dyn_builder.get_spec(), BUCK_CONVERTER['roles'])
+print('PASS: fx capability formulas, bound/unbound previews and one-click parameterization')

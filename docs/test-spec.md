@@ -44,7 +44,7 @@ This test assumes an experiment equipment role named `bias`, assigned to a verif
 }
 ```
 
-Use **Parameters → Edit Test…** to open the GUI test builder for an existing test, or **New experiment → Tests → Builder…** to build one from a template. **Testing** contains parameters, sweep axes, controls, operating limits, acquisition, measurements, formulas, checks and reductions. **Output visualization** separately contains plots, table columns and result notes. Use the sidebar to move through adjustable inputs, sweeps, equipment controls, measurements, calculations and stop conditions. Open a card to edit it; its heading summarizes the current settings. New entries have sensible starting values and unique formula names. Choose a sweep mode or measurement source from a single selector, and select equipment/results by name. Use Add/Remove and the arrow buttons to manage entries; Undo removal restores the last removed entry. Less common settings are under More options. Use Check test to validate the definition before saving. The chart layout preview shows axis labels; measurement data appears after a run. Formula names must be unique. Enter expressions directly, without JSON quotes, for example `start_v + 1`.
+Use **Parameters → Edit Test…** to open the GUI test builder for an existing test, or **New experiment → Tests → Builder…** to build one from a template. **Testing** contains parameters, sweep axes, controls, operating limits, acquisition, measurements, formulas, checks and reductions. **Output visualization** separately contains plots, table columns and result notes. Use the sidebar to move through adjustable inputs, sweeps, equipment controls, measurements, calculations and stop conditions. Open a card to edit it; its heading summarizes the current settings, shows its monospace formula name, and tracks how many fields reference each adjustable input. Click the **fx** button beside any sweep, limit, setup, acquisition, calculation or condition field to insert an adjustable input, an instrument capability (such as `supply.max_voltage`), a one-click clamp like `min(60, supply.max_voltage)`, or **+ Parameterize as new adjustable input…** to promote a literal setting into a reusable input. Dynamic fields display a live evaluation preview beneath the entry using current starting values and any bound equipment limits. Use Add/Remove and the arrow buttons to manage entries; Undo removal restores the last removed entry. Less common settings are under More options. Use Check test to validate the definition before saving. The chart layout preview shows axis labels; measurement data appears after a run. Formula names must be unique. Enter expressions directly, without JSON quotes, for example `start_v + 1` or `min(60, supply.max_voltage)`.
 
 **Advanced JSON** supports existing specifications: paste JSON and click **Load JSON into builder** before saving. **Refresh JSON from builder** copies form edits into the JSON editor. Unapplied JSON blocks saving so edits cannot be silently discarded. Equipment role identifiers are shown in the creation form. The separate Description field in New Experiment supplies the narrative when non-empty.
 
@@ -92,7 +92,16 @@ Measurement entries use exactly one of `channel` (a driver reading channel such 
 
 ## Expressions and averaging
 
-An expression is a JSON number/boolean/null or a string using declared parameter, axis and metric identifiers. `elapsed_s` is supplied by the runner. Examples:
+An expression is a JSON number/boolean/null or a string using declared parameter, instrument capability (`role.property`), axis and metric identifiers. `elapsed_s` is supplied by the runner.
+
+Instrument capability references resolve strictly from verified driver declarations on the bound equipment (never fabricated defaults):
+
+- Output/source/sink roles (`source.dc_voltage` or `sink.dc_current`): `<role>.min_voltage`, `<role>.max_voltage`, `<role>.min_current`, `<role>.max_current`, `<role>.max_power_w` (from `experiment_limits`).
+- Waveform capture roles (`capture.waveform`): `<role>.max_points` (from `waveform_capabilities`).
+
+These work anywhere expressions are accepted, including sweep bounds, operating limits, setup controls, waveform settings and calculations — for example `"stop": "min(60, supply.max_voltage)"` or `"voltage": "min(60, supply.max_voltage)"`. If a bound driver does not declare a referenced limit, planning fails clearly unless an explicit fallback is given with `coalesce(supply.max_voltage, 30)`.
+
+Examples:
 
 ```json
 {
@@ -104,7 +113,7 @@ An expression is a JSON number/boolean/null or a string using declared parameter
 
 `sample_mean` evaluates on each acquired sample and then averages the calculated values. `point` evaluates after measured channels and sample-mean calculations have been averaged. Thus mean instantaneous power and the product of mean voltage/current remain distinct. Dependencies are sorted automatically; unknown references, cycles and a sample calculation depending on a point calculation are rejected.
 
-Allowed syntax: arithmetic `+ - * / % **`, comparisons, boolean `and/or/not`, conditional `a if condition else b`, and `abs`, `min`, `max`, `sqrt`, `log`, `log10`, `is_valid`, `coalesce`. Powers are bounded to exponents between -16 and 16. Functions accept at most eight arguments; expressions are limited to 256 characters and 128 AST nodes. Attributes, indexing, comprehensions, arbitrary calls, containers and string literals are rejected. The implementation walks a validated syntax tree and does not call Python `eval`.
+Allowed syntax: arithmetic `+ - * / % **`, comparisons, boolean `and/or/not`, conditional `a if condition else b`, static two-part `role.property` capability keys, and `abs`, `min`, `max`, `sqrt`, `log`, `log10`, `is_valid`, `coalesce`. Powers are bounded to exponents between -16 and 16. Functions accept at most eight arguments; expressions are limited to 256 characters and 128 AST nodes. Arbitrary attribute access, chained attributes, indexing, comprehensions, arbitrary calls, containers and string literals are rejected. The implementation walks a validated syntax tree, performs flat dictionary lookups (never Python `getattr`), and does not call Python `eval`.
 
 Missing input, division by zero, domain errors and non-finite calculations propagate NULL rather than a fabricated zero. `coalesce(value, fallback)` deliberately substitutes a fallback; `is_valid(value)` tests availability. Boolean checks must evaluate to true; an unavailable check fails closed. Missing stop conditions also fail closed. Units are declared metadata, not a dimensional-analysis proof. Expressions over auto-discovered channel names containing dots are not supported; declare an explicit measurement identifier for calculations.
 
